@@ -510,6 +510,11 @@ def scan_all_cached(
         except Exception:
             pass
 
+        # 剔除指定板块前缀(与 run_once 盘前扫描口径一致,如 688 科创板)
+        excl = params["scope"].get("exclude_sz_code", [])
+        if excl:
+            candidates = [c for c in candidates if not any(c.startswith(p) for p in excl)]
+
 
         # 1c. 一次性批量拉取 candidates 的全部历史数据(避免 N+1)
         # 用 IN(...) 限制只拉所需股票,320 天 × N 只

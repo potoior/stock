@@ -503,7 +503,7 @@ def run_after_close(limit=0, top=10, news_limit=20):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="仅抓前N只(调试)")
-    ap.add_argument("--top", type=int, default=5, help="对top N候选跑策略信号")
+    ap.add_argument("--top", type=int, default=10, help="对top N候选跑策略信号")
     ap.add_argument("--news-limit", type=int, default=20, help="每源新闻条数")
     ap.add_argument("--schedule", default="", metavar="HH:MM", help="纯Python定时,每天到点自动跑")
     ap.add_argument("--after-close", action="store_true", help="盘后复盘模式(收盘全景+板块资金流+玉姐复盘)")

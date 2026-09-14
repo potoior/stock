@@ -278,9 +278,9 @@ def build_daily_card(stats, cands, ai_summary, now=None):
     else:
         mood, tmpl = "震荡", "blue"
 
-    # 候选行
+    # 候选行(展示前 10,与 daily_scan --top 10 对齐)
     cand_lines = []
-    for c in cands[:5]:
+    for c in cands[:10]:
         hits = "、".join(c.get("hits", [])[:2]) if c.get("hits") else "-"
         cand_lines.append(
             f"**{c['rank']}. {c['code']} {c['name']}** | 玉姐 {c['score']}分 | "
