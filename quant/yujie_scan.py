@@ -54,7 +54,8 @@ DEFAULT_PARAMS = {
     },
     "macd": {
         "golden_score": 2,
-        "near_size": 0.2,  # 即将金叉：DIFF-DEA 差值阈值
+        "near_pct": 0.005,  # 即将金叉：(DEA-DIFF)/现价 < 0.5%（无量纲，跨低/高价股可比）
+        "near_size": None,  # 旧版绝对价差阈值（已弃用，仅在 near_pct 为 None 时兼容）
         "near_score": 1,
         "green_shrink_score": 1,
     },
@@ -192,8 +193,13 @@ def score_stock(code: str, params: dict, df=None) -> tuple[float, list, dict | N
         hits.append(_hit_label("macd_golden"))
         detail["macd_golden"] = True
 
-    # 2. MACD 即将金叉
-    if not golden and d < e and (e - d) < float(params["macd"]["near_size"]):
+    # 2. MACD 即将金叉（优先使用无量纲比例 near_pct = (DEA-DIFF)/price）
+    near_pct = params["macd"].get("near_pct")
+    if near_pct is not None and price > 0:
+        near_ok = (e - d) / price < float(near_pct)
+    else:
+        near_ok = (e - d) < float(params["macd"].get("near_size") or 0.2)
+    if not golden and d < e and near_ok:
         # 拐头向上：DIFF 今日较昨日抬升
         if diff.iloc[i] > diff.iloc[i - 1]:
             score += float(params["macd"]["near_score"])

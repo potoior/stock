@@ -219,10 +219,13 @@ def score_series(code: str, params: dict) -> pd.DataFrame | None:
 
     # --- 1. MACD 金叉 ---
     golden = (diff > dea) & (diff.shift(1) <= dea.shift(1))
-    # --- 2. MACD 即将金叉 ---
-    near = (~golden) & (diff < dea) & ((dea - diff) < float(params["macd"]["near_size"])) & (
-        diff > diff.shift(1)
-    )
+    # --- 2. MACD 即将金叉（优先使用无量纲比例 near_pct = (DEA-DIFF)/price）---
+    near_pct = params["macd"].get("near_pct")
+    if near_pct is not None:
+        near_cond = (close > 0) & (((dea - diff) / close) < float(near_pct))
+    else:
+        near_cond = (dea - diff) < float(params["macd"].get("near_size") or 0.2)
+    near = (~golden) & (diff < dea) & near_cond & (diff > diff.shift(1))
     # --- 3. MACD 绿柱缩短 ---
     green = (bar < 0) & (bar > bar.shift(1))
     # --- 4. MOS 底背离 ---
@@ -244,11 +247,13 @@ def score_series(code: str, params: dict) -> pd.DataFrame | None:
     bull_ma = (
         (close > ma_s) & (ma_s > ma_m) & (ma_m > ma_l) & (ma_l > ma_l4)
     )
-    # --- 9. 120 日低位区 ---
+    # --- 9. 120 日低位区（与 yujie_scan.score_stock 口径对齐）---
     lp = int(params["low_pos"]["period"])
     seg_hi = high.rolling(lp).max().shift(1)
     seg_lo = low.rolling(lp).min().shift(1)
-    low_pos = close <= (seg_hi + seg_lo) * float(params["low_pos"]["ratio"])
+    low_pos = (seg_hi > seg_lo) & (
+        close <= seg_lo + (seg_hi - seg_lo) * float(params["low_pos"]["ratio"])
+    )
     # --- 10. 距高点回撤 ---
     dd = int(params["drawdown"]["period"])
     dd_hi = high.rolling(dd).max().shift(1)

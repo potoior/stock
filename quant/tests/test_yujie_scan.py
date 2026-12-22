@@ -121,6 +121,24 @@ def test_load_picks_roundtrip(monkeypatch, tmp_path):
     assert loaded[0]["detail"]["price"] == 1500
 
 
+def test_score_stock_scale_invariance_with_near_pct(monkeypatch):
+    """使用无量纲 near_pct 时，股价整体放大 100 倍（5元 vs 500元）评分与命中规则必须一致。"""
+    df_low = _make_df(n=200, seed=11)
+    df_high = df_low.copy()
+    for col in ("open", "close", "high", "low"):
+        df_high[col] = df_high[col] * 100.0
+
+    params = yujie_scan.DEFAULT_PARAMS
+    monkeypatch.setattr("yujie_scan.get_daily_data", lambda code, days=320: df_low)
+    sc_low, hits_low, _ = yujie_scan.score_stock("000001", params)
+
+    monkeypatch.setattr("yujie_scan.get_daily_data", lambda code, days=320: df_high)
+    sc_high, hits_high, _ = yujie_scan.score_stock("600519", params)
+
+    assert sc_low == pytest.approx(sc_high, abs=1e-6)
+    assert hits_low == hits_high
+
+
 # ---------------- scan_all_cached 全市场扫描 ----------------
 
 
