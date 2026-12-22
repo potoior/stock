@@ -64,6 +64,14 @@ def _ensure_daily_table():
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_daily_code_date ON daily(code, date)"
         )
+        # 元数据表: 记录每只股票最近写入 daily 表的来源与复权口径, 防止跨源混写断层
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS daily_meta (
+                code TEXT PRIMARY KEY,
+                source TEXT,
+                adjust TEXT,
+                updated_at TEXT
+            )""")
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
@@ -116,6 +124,7 @@ def fetch_qfq_tencent(code, datalen=320):
     except Exception:
         return _fetch_kline_sina(code, datalen)
     node = raw.get("data", {}).get(symbol, {})
+    has_qfq = bool(node.get("qfqday"))
     rows_raw = node.get("qfqday") or node.get("day") or []
     rows = []
     for item in rows_raw:
@@ -134,7 +143,10 @@ def fetch_qfq_tencent(code, datalen=320):
     if not rows:
         # 腾讯返回空, fallback 到新浪
         return _fetch_kline_sina(code, datalen)
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    df.attrs["source"] = "tencent"
+    df.attrs["adjust"] = "qfq" if has_qfq else "none"
+    return df
 
 
 def _fetch_kline_sina(code, datalen=320):
@@ -171,7 +183,20 @@ def _fetch_kline_sina(code, datalen=320):
                 "volume": float(item["volume"]),
             }
         )
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    df.attrs["source"] = "sina"
+    df.attrs["adjust"] = "none"
+    return df
+
+
+def _get_daily_meta(conn: sqlite3.Connection, code: str) -> tuple[str | None, str | None]:
+    try:
+        row = conn.execute(
+            "SELECT source, adjust FROM daily_meta WHERE code=?", (code,)
+        ).fetchone()
+        return (row[0], row[1]) if row else (None, None)
+    except sqlite3.Error:
+        return None, None
 
 
 def get_daily_data(code: str, days: int = 320) -> pd.DataFrame:
@@ -187,12 +212,29 @@ def get_daily_data(code: str, days: int = 320) -> pd.DataFrame:
     if not fresh:
         newdf = fetch_qfq_tencent(code, datalen=days)
         if len(newdf) > 0:
-            conn.executemany(
-                "INSERT OR REPLACE INTO daily(code,date,open,close,high,low,volume) VALUES(?,?,?,?,?,?,?)",
-                newdf[["code", "date", "open", "close", "high", "low", "volume"]].values.tolist(),
-            )
-            conn.commit()
-            df = newdf  # 直接用刚拉到的数据,跳过第二次 read_sql
+            new_source = newdf.attrs.get("source", "unknown")
+            new_adjust = newdf.attrs.get("adjust", "unknown")
+            old_source, old_adjust = _get_daily_meta(conn, code)
+            # 保护: 已有前复权缓存时, 禁止用新浪不复权 fallback 混写污染价格序列
+            if len(df) > 0 and old_adjust == "qfq" and new_adjust != "qfq":
+                log.warning(
+                    "跳过写入 %s: 已有 %s/%s 缓存, 拒绝用 %s/%s fallback 混写",
+                    code, old_source, old_adjust, new_source, new_adjust,
+                )
+            else:
+                # 复权口径或数据源发生切换时, 先清旧数据再写新序列, 避免断层
+                if len(df) > 0 and old_adjust and old_adjust != new_adjust:
+                    conn.execute("DELETE FROM daily WHERE code=?", (code,))
+                conn.executemany(
+                    "INSERT OR REPLACE INTO daily(code,date,open,close,high,low,volume) VALUES(?,?,?,?,?,?,?)",
+                    newdf[["code", "date", "open", "close", "high", "low", "volume"]].values.tolist(),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO daily_meta(code,source,adjust,updated_at) VALUES(?,?,?,?)",
+                    (code, new_source, new_adjust, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+                )
+                conn.commit()
+                df = newdf  # 直接用刚拉到的数据,跳过第二次 read_sql
     if df.empty:
         return df
     df["date"] = pd.to_datetime(df["date"], format="%Y%m%d")
