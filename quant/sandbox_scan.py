@@ -9,6 +9,7 @@
   4. 全市场扫描: fork 子进程执行,总超时,主进程零风险
 """
 
+import ast
 import hashlib
 import json
 import multiprocessing
@@ -20,6 +21,21 @@ from market_scan import _bulk_fetch_daily
 
 ENGINE_HOME = Path(__file__).parent
 CACHE_PATH = ENGINE_HOME / "scan_custom_cache.json"
+
+ALLOWED_IMPORTS = frozenset({"pandas", "numpy", "math"})
+FORBIDDEN_NAMES = frozenset({
+    "__import__", "eval", "exec", "compile", "open", "input",
+    "getattr", "setattr", "delattr", "globals", "locals", "vars", "dir",
+    "breakpoint", "help", "memoryview", "object", "type",
+})
+SAFE_BUILTINS = {
+    "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict,
+    "enumerate": enumerate, "float": float, "int": int, "isinstance": isinstance,
+    "len": len, "list": list, "max": max, "min": min, "pow": pow,
+    "range": range, "round": round, "set": set, "sorted": sorted,
+    "str": str, "sum": sum, "tuple": tuple, "zip": zip,
+    "True": True, "False": False, "None": None,
+}
 
 CODE_GEN_PROMPT = """你是 A 股量化策略工程师。请把用户的一句话选股需求翻译为一个 Python 策略函数。
 
@@ -105,14 +121,53 @@ def extract_code(raw: str) -> str | None:
     return m.group(1).strip()
 
 
+def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    """仅允许导入 pandas / numpy / math 的顶层包。"""
+    root = (name or "").split(".")[0]
+    if level != 0 or root not in ALLOWED_IMPORTS:
+        raise ImportError(f"沙箱禁止导入模块: {name}")
+    return __import__(name, globals, locals, fromlist, level)
+
+
+def _check_code_safety(code: str) -> tuple[bool, str]:
+    """AST 静态安全检查：拦截危险导入、禁用内置函数、下划线属性反射。"""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        return False, f"语法错误: {e}"
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root not in ALLOWED_IMPORTS:
+                    return False, f"禁止导入模块: {alias.name}"
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            root = mod.split(".")[0]
+            if node.level != 0 or root not in ALLOWED_IMPORTS:
+                return False, f"禁止从模块导入: {mod or '.'}"
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("_"):
+                return False, f"禁止访问私有/魔术属性: {node.attr}"
+        elif isinstance(node, ast.Name):
+            if node.id in FORBIDDEN_NAMES:
+                return False, f"禁止使用危险标识: {node.id}"
+            if node.id.startswith("__") and node.id.endswith("__"):
+                return False, f"禁止使用魔术名称: {node.id}"
+    return True, ""
+
+
 def _build_namespace():
-    """沙箱命名空间:只暴露 pandas/numpy/math。"""
+    """沙箱命名空间:仅暴露 pandas/numpy/math 与最小安全 builtins。"""
     import math
 
     import numpy as np
     import pandas as pd
 
-    return {"pd": pd, "np": np, "math": math, "__builtins__": __builtins__}
+    builtins = dict(SAFE_BUILTINS)
+    builtins["__import__"] = _safe_import
+    return {"pd": pd, "np": np, "math": math, "__builtins__": builtins}
 
 
 def _is_bool_like(out) -> bool:
@@ -123,10 +178,13 @@ def _is_bool_like(out) -> bool:
 
 
 def run_strategy(code: str, df) -> bool:
-    """在受限命名空间中执行策略函数,返回 bool。任何异常返回 False。"""
+    """在受限命名空间中执行策略函数,返回 bool。安全拦截或任何异常返回 False。"""
+    safe, _err = _check_code_safety(code)
+    if not safe:
+        return False
     try:
         ns = _build_namespace()
-        exec(code, ns)  # noqa: S102 - 个人量化系统,LLM 代码在受限命名空间执行
+        exec(code, ns)  # noqa: S102 - 已通过 AST 白名单与受限 builtins 校验
         fn = ns.get("strategy")
         if fn is None:
             return False
@@ -141,10 +199,13 @@ def run_strategy(code: str, df) -> bool:
 
 
 def _validate_code(code: str, samples: dict) -> tuple[bool, str]:
-    """样本验证:3 只真实股票试跑。返回 (通过, 错误信息)。"""
+    """样本验证:先做 AST 安全检查,再用 3 只真实股票试跑。返回 (通过, 错误信息)。"""
+    safe, err = _check_code_safety(code)
+    if not safe:
+        return False, f"安全检查未通过: {err}"
     try:
         ns = _build_namespace()
-        exec(code, ns)  # noqa: S102
+        exec(code, ns)  # noqa: S102 - 已通过 AST 白名单与受限 builtins 校验
         if not callable(ns.get("strategy")):
             return False, "代码中未定义 strategy(df) 函数"
         for code_, df in samples.items():
@@ -161,24 +222,36 @@ def _validate_code(code: str, samples: dict) -> tuple[bool, str]:
         return False, f"{type(e).__name__}: {e}"
 
 
+def _sandbox_scan_worker(q, code: str, grouped: dict, min_amount_yi: float) -> None:
+    """顶层子进程入口(可 pickle,兼容 Linux fork 与 Windows spawn)。"""
+    q.put(_sandbox_scan((code, grouped, min_amount_yi)))
+
+
 def _sandbox_scan(args):
     """子进程入口:扫描全市场,返回命中列表。(fork 继承 grouped,零拷贝)"""
     import signal
 
     code, grouped, min_amount_yi = args
 
+    safe, _err = _check_code_safety(code)
+    if not safe:
+        return []
+
     # 编译一次,循环内只调用(fork 后闭包变量零拷贝)
     ns = _build_namespace()
-    exec(code, ns)  # noqa: S102 - 沙箱受限命名空间
+    exec(code, ns)  # noqa: S102 - 已通过 AST 白名单与受限 builtins 校验
     fn = ns.get("strategy")
     if fn is None or not callable(fn):
         return []
 
+    use_alarm = hasattr(signal, "SIGALRM")
+
     def _timeout(_sig, _frm):
         raise TimeoutError("scan timeout")
 
-    signal.signal(signal.SIGALRM, _timeout)
-    signal.alarm(SCAN_TIMEOUT_SEC)
+    if use_alarm:
+        signal.signal(signal.SIGALRM, _timeout)
+        signal.alarm(SCAN_TIMEOUT_SEC)
 
     hits = []
     try:
@@ -206,7 +279,8 @@ def _sandbox_scan(args):
                 })
             except Exception:
                 continue
-        signal.alarm(0)
+        if use_alarm:
+            signal.alarm(0)
     except TimeoutError:
         pass
     return hits
@@ -223,11 +297,15 @@ def scan_custom(
 
     Returns: {"ok": True, "code": str, "hits": [...], "cached": bool, ...} 或 {"error": ...}
     """
-    # 1. 缓存
+    # 1. 缓存（命中后也重新做安全校验，防止历史缓存绕过新规则）
     cache = _load_cache()
     key = _desc_key(description)
     cached = True
     code = cache.get(key)
+    if code:
+        safe, _err = _check_code_safety(code)
+        if not safe:
+            code = None
     if not code:
         cached = False
         # 2. LLM 生成 + 3. 样本验证 + 自愈循环
@@ -255,7 +333,7 @@ def scan_custom(
         cache[key] = code
         _save_cache(cache)
 
-    # 4. 全市场扫描(fork 子进程,总超时保护)
+    # 4. 全市场扫描(子进程,总超时保护;不支持 fork 的平台自动回退 spawn)
     candidates = _load_candidates(limit)
     if not candidates:
         return {"error": "daily 表为空,请先运行 daily_scan 抓取数据"}
@@ -265,9 +343,10 @@ def scan_custom(
     if not grouped:
         return {"error": "未加载到日 K 线数据"}
 
-    ctx = multiprocessing.get_context("fork")
+    start_method = "fork" if "fork" in multiprocessing.get_all_start_methods() else "spawn"
+    ctx = multiprocessing.get_context(start_method)
     q = ctx.Queue()
-    p = ctx.Process(target=lambda: q.put(_sandbox_scan((code, grouped, min_amount_yi))))
+    p = ctx.Process(target=_sandbox_scan_worker, args=(q, code, grouped, min_amount_yi))
     p.start()
     try:
         p.join(SCAN_TIMEOUT_SEC + 30)

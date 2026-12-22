@@ -23,16 +23,21 @@ REPORT_CACHE_TTL = 86400 * 30  # 30 天(财报数据:季度才变,ROE/毛利率�
 
 
 def _eastmoney_secid(code: str) -> str:
-    """6位代码 → 东财 secid(1.600xxx / 0.000xxx / 0.300xxx / 1.688xxx)。"""
+    """6位代码 → 东财 secid(沪市 1.xxxxxx / 深市与北交所 0.xxxxxx)。"""
+    code = (code or "").strip()
     if code.startswith(("688", "60", "11", "13")):
         return f"1.{code}"
+    # 深市主板/创业板/中小板与北交所(8/4/920)在东财 push2 均为 0.
     return f"0.{code}"
 
 
 def _eastmoney_secucode(code: str) -> str:
-    """6位代码 → 东财 SECUCODE(600519.SH / 000001.SZ)。"""
+    """6位代码 → 东财 SECUCODE(600519.SH / 000001.SZ / 830799.BJ)。"""
+    code = (code or "").strip()
     if code.startswith(("688", "60", "11", "13")):
         return f"{code}.SH"
+    if code.startswith(("8", "4", "920")):
+        return f"{code}.BJ"
     return f"{code}.SZ"
 
 
@@ -56,6 +61,14 @@ def _fetch_realtime_finance(code: str) -> dict:
         resp = urllib.request.urlopen(req, timeout=10)
         data = json.loads(resp.read().decode("utf-8"))
         d = data.get("data") or {}
+        def _div100(val):
+            if val is None or val == "-":
+                return None
+            try:
+                return float(val) / 100
+            except (TypeError, ValueError):
+                return None
+
         return {
             "code": d.get("f57", code),
             "name": d.get("f58", ""),
@@ -64,10 +77,10 @@ def _fetch_realtime_finance(code: str) -> dict:
             "bps": d.get("f92"),  # 每股净资产
             "total_mv": d.get("f116"),  # 总市值(元)
             "float_mv": d.get("f117"),  # 流通市值(元)
-            "pe_dynamic": (d.get("f162") or 0) / 100,  # PE 动态
-            "pe_static": (d.get("f163") or 0) / 100,  # PE 静态
-            "pe_ttm": (d.get("f164") or 0) / 100,  # PE TTM
-            "pb": (d.get("f167") or 0) / 100,  # PB
+            "pe_dynamic": _div100(d.get("f162")),  # PE 动态
+            "pe_static": _div100(d.get("f163")),  # PE 静态
+            "pe_ttm": _div100(d.get("f164")),  # PE TTM
+            "pb": _div100(d.get("f167")),  # PB
         }
     except Exception as e:
         log.warning("实时财务数据获取失败 %s: %s", code, e)

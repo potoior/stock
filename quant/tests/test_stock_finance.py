@@ -18,12 +18,18 @@ def test_eastmoney_secid():
     assert sf._eastmoney_secid("000001") == "0.000001"  # 深市主板
     assert sf._eastmoney_secid("300750") == "0.300750"  # 创业板
     assert sf._eastmoney_secid("002594") == "0.002594"  # 中小板
+    assert sf._eastmoney_secid("830799") == "0.830799"  # 北交所
+    assert sf._eastmoney_secid("430047") == "0.430047"  # 北交所
+    assert sf._eastmoney_secid("920001") == "0.920001"  # 北交所
 
 
 def test_eastmoney_secucode():
     """6位代码 → 东财 SECUCODE。"""
     assert sf._eastmoney_secucode("600519") == "600519.SH"
     assert sf._eastmoney_secucode("300750") == "300750.SZ"
+    assert sf._eastmoney_secucode("830799") == "830799.BJ"
+    assert sf._eastmoney_secucode("430047") == "430047.BJ"
+    assert sf._eastmoney_secucode("920001") == "920001.BJ"
 
 
 # ============ fetch_finance 输入校验 ============

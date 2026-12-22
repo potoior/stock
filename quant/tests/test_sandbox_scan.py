@@ -161,6 +161,47 @@ def test_scan_custom_heal_rounds(monkeypatch, tmp_path):
     assert result["total_hits"] == 0  # strategy 恒 False
 
 
+def test_validate_blocks_malicious_code():
+    """AST 安全检查应拦截危险导入、open 与反射属性。"""
+    samples = {"600519": _make_df(10)}
+    for bad in (
+        "import os\ndef strategy(df):\n    os.system('echo hi')\n    return True",
+        "from subprocess import Popen\ndef strategy(df):\n    return True",
+        "def strategy(df):\n    return bool(open('secret.txt').read())",
+        "def strategy(df):\n    return bool(().__class__.__mro__)",
+        "def strategy(df):\n    return bool(__import__('os').listdir('.'))",
+    ):
+        ok, err = ss._validate_code(bad, samples)
+        assert not ok, f"应当拦截危险代码: {bad}"
+        assert "安全检查" in err
+        assert ss.run_strategy(bad, samples["600519"]) is False
+
+
+def test_scan_custom_invalidates_unsafe_cache(monkeypatch, tmp_path):
+    """历史缓存中若存在不安全代码，命中时必须丢弃并重新生成。"""
+    cache_file = tmp_path / "cache.json"
+    key = ss._desc_key("安全缓存测试")
+    import json
+
+    cache_file.write_text(
+        json.dumps({key: "import os\ndef strategy(df):\n    return True"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ss, "CACHE_PATH", cache_file)
+    monkeypatch.setattr(ss, "AIDecider", lambda: FakeDecider(
+        "```python\ndef strategy(df):\n    return True\n```"
+    ))
+    monkeypatch.setattr(ss, "_load_samples", lambda: SAMPLES)
+    monkeypatch.setattr(ss, "_load_candidates", lambda limit=0: ["600519"])
+    monkeypatch.setattr(
+        ss, "_bulk_fetch_daily", lambda candidates, days=320: {"600519": SAMPLES["600519"]}
+    )
+    res = ss.scan_custom("安全缓存测试", limit=10)
+    assert res["ok"] is True
+    assert res["cached"] is False
+    assert "import os" not in res["code"]
+
+
 def test_scan_custom_all_rounds_fail(monkeypatch, tmp_path):
     """3 轮全失败 → 报错。"""
     monkeypatch.setattr(ss, "CACHE_PATH", tmp_path / "cache.json")
