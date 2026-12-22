@@ -237,3 +237,27 @@ def test_fetch_finance_all_failed(tmp_path, monkeypatch):
     r = sf.fetch_finance("600519")
     assert "error" in r
     assert "600519" in r["error"]
+
+
+def test_finance_pit_query_no_lookahead(tmp_path):
+    """Point-in-Time 查询必须严格按 ann_date <= trade_date 返回，杜绝未来函数。"""
+    db = tmp_path / "pit.db"
+    rows = [
+        {"code": "600519", "report_period": "20240930", "ann_date": "20241026", "roe": 25.0, "eps": 48.0},
+        # 2024 年报虽然报告期早于 20250401，但 20250403 才公告
+        {"code": "600519", "report_period": "20241231", "ann_date": "20250403", "roe": 34.0, "eps": 68.0},
+    ]
+    assert sf.save_finance_history(rows, db_path=db) == 2
+
+    # 2025-04-02 只能看到 2024 三季报
+    before = sf.query_finance_pit("600519", "20250402", db_path=db)
+    assert before is not None and before["report_period"] == "20240930"
+    assert before["roe"] == 25.0
+
+    # 2025-04-03 起可见 2024 年报
+    after = sf.query_finance_pit("600519", "20250403", db_path=db)
+    assert after is not None and after["report_period"] == "20241231"
+    assert after["roe"] == 34.0
+
+    # 公告前无数据
+    assert sf.query_finance_pit("600519", "20240101", db_path=db) is None

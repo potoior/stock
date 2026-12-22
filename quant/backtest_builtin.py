@@ -451,6 +451,7 @@ def _aggregate(
                         horizon=h,
                         cost=cost,
                     )
+        st["status"] = classify_strategy_status(st["horizons"].get("20"), st["signal_count"])
         report["strategies"][sid] = st
     return report
 
@@ -458,6 +459,22 @@ def _aggregate(
 # ============================================================
 # 4. 报告输出
 # ============================================================
+
+
+def classify_strategy_status(h20: dict | None, signal_count: int = 0) -> str:
+    """根据 20 天持有期扣费后统计指标自动评级策略有效性。"""
+    if signal_count == 0 or not h20:
+        return "仅观察/无信号"
+    n = int(h20.get("n", 0))
+    if n < 100:
+        return "样本不足"
+    net_ex = float(h20.get("net_excess", h20.get("excess", 0.0)))
+    t_stat = float(h20.get("t_stat", 0.0))
+    if net_ex > 0 and t_stat >= 2.0:
+        return "有效"
+    if net_ex > 0:
+        return "弱有效"
+    return "负超额待优化"
 
 
 def _fmt_pct(x: float) -> str:
@@ -491,10 +508,10 @@ def write_report(report: dict) -> None:
     # 按策略一表汇总(以 20 天扣费后超额降序)
     lines.append("## 各策略表现（按 20 天扣费后超额降序）\n")
     lines.append(
-        "| 策略 | 信号数 | 5天净超额 | 10天净超额 | 20天净超额 | 60天净超额 "
+        "| 策略 | 评级 | 信号数 | 5天净超额 | 10天净超额 | 20天净超额 | 60天净超额 "
         "| 20天净胜率 | 20天中位 | 20天Sharpe | 20天盈亏比 | 20天t值 |"
     )
-    lines.append("|------|--------|----------|-----------|-----------|-----------|"
+    lines.append("|------|------|--------|----------|-----------|-----------|-----------|"
                  "-----------|---------|-----------|-----------|---------|")
     strats = list(report["strategies"].values())
     strats.sort(key=lambda s: -s["horizons"].get("20", {}).get("net_excess", -999))
@@ -512,13 +529,14 @@ def write_report(report: dict) -> None:
         e20 = _fmt_ex(h, 20)
         e60 = _fmt_ex(h, 60)
         h20 = h.get("20", {})
+        status = s.get("status") or classify_strategy_status(h20, s["signal_count"])
         hr = f"{h20.get('net_hit_rate', h20['hit_rate'])*100:.1f}%" if h20 else "-"
         med = _fmt_pct(h20.get("net_median_ret", h20["median_ret"])) if h20 else "-"
         sh = _fmt_num(h20.get("sharpe")) if h20 else "-"
         wlr = _fmt_num(h20.get("win_loss_ratio")) if h20 else "-"
         tv = _fmt_num(h20.get("t_stat")) if h20 else "-"
         lines.append(
-            f"| {s['name']} | {s['signal_count']} | {e5} | {e10} | {e20} | {e60} "
+            f"| {s['name']} | {status} | {s['signal_count']} | {e5} | {e10} | {e20} | {e60} "
             f"| {hr} | {med} | {sh} | {wlr} | {tv} |"
         )
     lines.append("")

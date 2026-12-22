@@ -412,6 +412,104 @@ def fmt_finance(data: dict) -> str:
     return "\n".join(lines)
 
 
+def _ensure_pit_table(conn: sqlite3.Connection) -> None:
+    """确保 Point-in-Time 历史财报表存在（按 ann_date <= trade_date 查询，避免未来函数）。"""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS finance_history (
+            code TEXT NOT NULL,
+            report_period TEXT NOT NULL,
+            ann_date TEXT NOT NULL,
+            eps REAL,
+            bps REAL,
+            roe REAL,
+            gross_margin REAL,
+            net_margin REAL,
+            revenue REAL,
+            net_profit REAL,
+            revenue_yoy REAL,
+            profit_yoy REAL,
+            debt_ratio REAL,
+            PRIMARY KEY (code, report_period, ann_date)
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fin_hist_code_ann ON finance_history(code, ann_date)"
+    )
+
+
+def save_finance_history(rows: list[dict], db_path: Path | None = None) -> int:
+    """批量写入 Point-in-Time 历史财报记录（供外部数据源如 Tushare/BaoStock 导入）。
+
+    每条记录必须包含 code、report_period、ann_date（YYYYMMDD）。
+    """
+    if not rows:
+        return 0
+    db = Path(db_path) if db_path else DB_PATH
+    conn = sqlite3.connect(str(db), timeout=10)
+    try:
+        _ensure_pit_table(conn)
+        payload = []
+        for r in rows:
+            code = str(r.get("code", "")).strip()
+            rp = str(r.get("report_period", "")).replace("-", "").strip()
+            ann = str(r.get("ann_date", "")).replace("-", "").strip()
+            if not (code and rp and ann):
+                continue
+            payload.append((
+                code, rp, ann,
+                r.get("eps"), r.get("bps"), r.get("roe"),
+                r.get("gross_margin"), r.get("net_margin"),
+                r.get("revenue"), r.get("net_profit"),
+                r.get("revenue_yoy"), r.get("profit_yoy"), r.get("debt_ratio"),
+            ))
+        conn.executemany(
+            """INSERT OR REPLACE INTO finance_history(
+                code, report_period, ann_date, eps, bps, roe,
+                gross_margin, net_margin, revenue, net_profit,
+                revenue_yoy, profit_yoy, debt_ratio
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            payload,
+        )
+        conn.commit()
+        return len(payload)
+    finally:
+        conn.close()
+
+
+def query_finance_pit(code: str, trade_date: str, db_path: Path | None = None) -> dict | None:
+    """按 Point-in-Time 口径查询某交易日可见的最新一期财报（严格 ann_date <= trade_date）。"""
+    code = (code or "").strip()
+    td = str(trade_date or "").replace("-", "").strip()
+    if not (code and td):
+        return None
+    db = Path(db_path) if db_path else DB_PATH
+    if not db.exists():
+        return None
+    conn = sqlite3.connect(str(db), timeout=5)
+    try:
+        _ensure_pit_table(conn)
+        row = conn.execute(
+            """SELECT code, report_period, ann_date, eps, bps, roe,
+                      gross_margin, net_margin, revenue, net_profit,
+                      revenue_yoy, profit_yoy, debt_ratio
+               FROM finance_history
+               WHERE code = ? AND ann_date <= ?
+               ORDER BY ann_date DESC, report_period DESC
+               LIMIT 1""",
+            (code, td),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    keys = (
+        "code", "report_period", "ann_date", "eps", "bps", "roe",
+        "gross_margin", "net_margin", "revenue", "net_profit",
+        "revenue_yoy", "profit_yoy", "debt_ratio",
+    )
+    return dict(zip(keys, row, strict=True))
+
+
 if __name__ == "__main__":
     import sys
 
