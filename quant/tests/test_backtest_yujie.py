@@ -231,3 +231,29 @@ def test_grid_report_keys_present(monkeypatch, tmp_path):
     assert "Top 15" in md
     assert "单参数敏感度" in md
     assert (tmp_path / "g.json").exists()
+
+
+def test_yujie_aggregate_and_report_include_cost_risk_and_yearly(monkeypatch, tmp_path):
+    monkeypatch.setattr(bt, "REPORT_MD", tmp_path / "y.md")
+    monkeypatch.setattr(bt, "REPORT_JSON", tmp_path / "y.json")
+    signals = [
+        {"code": "A", "date": "20230101", "score": 2.0, "bucket": "1-2",
+         "ret_5": 0.02, "ret_10": 0.05, "ret_20": 0.10, "ret_60": 0.30},
+        {"code": "B", "date": "20240102", "score": 8.0, "bucket": "7+",
+         "ret_5": -0.01, "ret_10": 0.03, "ret_20": 0.08, "ret_60": 0.20},
+    ]
+    baseline = {h: [0.01, 1] for h in bt.HORIZONS}
+    baseline_year = {20: {"2023": [0.02, 1], "2024": [0.0, 1]}}
+    report = bt._aggregate(
+        signals, baseline, cost=0.002, dedup=True, baseline_year_acc=baseline_year
+    )
+    h20 = report["horizons"][20]
+    assert h20["net_mean_ret"] == pytest.approx(h20["mean_ret"] - 0.002)
+    assert "sharpe" in h20 and "t_stat" in h20 and "p_value" in h20
+    assert set(report["yearly"][20].keys()) == {"2023", "2024"}
+
+    bt.write_report(report)
+    md = (tmp_path / "y.md").read_text(encoding="utf-8")
+    assert "回测假设与局限说明" in md
+    assert "分年份表现" in md
+    assert "净超额" in md

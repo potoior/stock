@@ -25,6 +25,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from backtest_metrics import (
+    DEFAULT_ROUND_TRIP_COST,
+    compute_return_stats,
+    compute_yearly_breakdown,
+    dedup_signal_indices,
+    format_assumptions_md,
+)
 from strategy_engine import CACHE_DB, _ensure_daily_table, fetch_qfq_tencent  # noqa: F401
 from strategy_indicators import compute_macd, compute_rsi
 from yujie_scan import get_params
@@ -297,16 +304,25 @@ def _bucket(score: float) -> str | None:
     return None
 
 
-def run_backtest(limit: int = 0, workers: int = 16) -> dict:
+def run_backtest(
+    limit: int = 0,
+    workers: int = 16,
+    cost: float = DEFAULT_ROUND_TRIP_COST,
+    dedup: bool = True,
+) -> dict:
     params = get_params()
     codes = _get_universe_codes()
     if limit:
         codes = codes[:limit]
-    print(f"== 玉姐精选回测 == 股票 {len(codes)} 只，持有期 {HORIZONS} 天")
+    print(
+        f"== 玉姐精选回测 == 股票 {len(codes)} 只，持有期 {HORIZONS} 天，"
+        f"成本 {cost*100:.2f}%，去重={'开' if dedup else '关'}"
+    )
     t0 = time.time()
 
-    signals: list[dict] = []   # 每个信号一条
+    signals: list[dict] = []   # 每个信号一条（若开启去重，按各自持有期过滤）
     baseline_acc = {h: [0.0, 0] for h in HORIZONS}  # h -> [sum_ret, count] 同股随机入场
+    baseline_year_acc: dict[int, dict[str, list[float]]] = {h: {} for h in HORIZONS}
     done = 0
     lock = threading.Lock()
 
@@ -332,28 +348,41 @@ def run_backtest(limit: int = 0, workers: int = 16) -> dict:
                 continue
             closes = s["close"].values
             scores = s["score"].values
+            dates = s["date"].astype(str).values
             n = len(s)
+            sig_indices = [i for i in range(n) if scores[i] > 0]
+            kept_by_h = {
+                h: set(dedup_signal_indices(sig_indices, h)) if dedup else set(sig_indices)
+                for h in HORIZONS
+            }
             # 信号日前向收益
-            for i in range(n):
+            for i in sig_indices:
                 sc = scores[i]
-                if sc <= 0:
-                    continue
-                rec = {"code": c, "date": s["date"].iloc[i], "score": float(sc),
+                rec = {"code": c, "date": str(dates[i]), "score": float(sc),
                        "bucket": _bucket(float(sc))}
+                has_any = False
                 for h in HORIZONS:
                     j = i + h
-                    if j < n:
+                    if i in kept_by_h[h] and j < n:
                         rec[f"ret_{h}"] = float(closes[j] / closes[i] - 1)
+                        has_any = True
                     else:
                         rec[f"ret_{h}"] = None
-                signals.append(rec)
+                if has_any or not dedup:
+                    signals.append(rec)
             # 基准：同股全日期（预热后）随机入场平均前向收益
             for h in HORIZONS:
                 tot = 0.0
                 cnt = 0
                 for i in range(WARMUP, n - h):
-                    tot += closes[i + h] / closes[i] - 1
+                    r = float(closes[i + h] / closes[i] - 1)
+                    tot += r
                     cnt += 1
+                    yr = str(dates[i])[:4]
+                    if len(yr) == 4 and yr.isdigit():
+                        acc = baseline_year_acc[h].setdefault(yr, [0.0, 0])
+                        acc[0] += r
+                        acc[1] += 1
                 if cnt:
                     baseline_acc[h][0] += tot
                     baseline_acc[h][1] += cnt
@@ -361,37 +390,66 @@ def run_backtest(limit: int = 0, workers: int = 16) -> dict:
     print(f"评分完成：信号 {len(signals)} 条，耗时 {time.time()-t0:.0f}s")
 
     # ---- 汇总 ----
-    report = _aggregate(signals, baseline_acc)
+    report = _aggregate(
+        signals,
+        baseline_acc,
+        cost=cost,
+        dedup=dedup,
+        baseline_year_acc=baseline_year_acc,
+    )
     return report
 
 
-def _aggregate(signals: list[dict], baseline_acc: dict) -> dict:
-    """汇总信号统计与分桶、基准对比。"""
-    report: dict = {"horizons": {}, "buckets": {}, "signal_count": len(signals)}
+def _aggregate(
+    signals: list[dict],
+    baseline_acc: dict,
+    cost: float = DEFAULT_ROUND_TRIP_COST,
+    dedup: bool = False,
+    baseline_year_acc: dict | None = None,
+) -> dict:
+    """汇总信号统计（含扣费净收益、风险与显著性指标）、分桶、分年份与基准对比。"""
+    report: dict = {
+        "horizons": {},
+        "buckets": {},
+        "yearly": {},
+        "baseline_by_year": {},
+        "signal_count": len(signals),
+        "cost": float(cost),
+        "dedup": bool(dedup),
+    }
 
     for h in HORIZONS:
-        rets = [s[f"ret_{h}"] for s in signals if s[f"ret_{h}"] is not None]
+        ymap = (baseline_year_acc or {}).get(h, {})
+        base_by_year = {yr: (acc[0] / acc[1] if acc[1] else 0.0) for yr, acc in ymap.items()}
+        report["baseline_by_year"][h] = base_by_year
+
+        dated = [
+            (str(s.get("date", "")), s[f"ret_{h}"])
+            for s in signals
+            if s.get(f"ret_{h}") is not None
+        ]
+        rets = [r for _, r in dated]
         if not rets:
             continue
-        arr = np.array(rets)
         base_sum, base_cnt = baseline_acc[h]
         base_mean = base_sum / base_cnt if base_cnt else 0.0
-        report["horizons"][h] = {
-            "n": int(len(arr)),
-            "hit_rate": float((arr > 0).mean()),
-            "mean_ret": float(arr.mean()),
-            "median_ret": float(np.median(arr)),
-            "std_ret": float(arr.std()),
-            "baseline_mean_ret": float(base_mean),
-            "excess": float(arr.mean() - base_mean),
-        }
+        report["horizons"][h] = compute_return_stats(
+            rets, baseline_mean=base_mean, horizon=h, cost=cost
+        )
+        yearly = compute_yearly_breakdown(
+            dated, baseline_by_year=base_by_year, horizon=h, cost=cost
+        )
+        if yearly:
+            report["yearly"][h] = yearly
 
     # 分桶
     for h in HORIZONS:
+        base_sum, base_cnt = baseline_acc[h]
+        base_mean = base_sum / base_cnt if base_cnt else 0.0
         by_bucket: dict[str, list[float]] = {}
         for s in signals:
-            r = s[f"ret_{h}"]
-            b = s["bucket"]
+            r = s.get(f"ret_{h}")
+            b = s.get("bucket")
             if r is None or b is None:
                 continue
             by_bucket.setdefault(b, []).append(r)
@@ -400,13 +458,9 @@ def _aggregate(signals: list[dict], baseline_acc: dict) -> dict:
             arr = by_bucket.get(label, [])
             if not arr:
                 continue
-            a = np.array(arr)
-            report["buckets"][h][label] = {
-                "n": int(len(a)),
-                "hit_rate": float((a > 0).mean()),
-                "mean_ret": float(a.mean()),
-                "median_ret": float(np.median(a)),
-            }
+            report["buckets"][h][label] = compute_return_stats(
+                arr, baseline_mean=base_mean, horizon=h, cost=cost
+            )
     return report
 
 
@@ -419,48 +473,85 @@ def _fmt_pct(x: float) -> str:
     return f"{x*100:+.2f}%"
 
 
+def _fmt_num(x: float | None, digits: int = 2) -> str:
+    return "-" if x is None else f"{x:.{digits}f}"
+
+
 def write_report(report: dict) -> None:
     REPORT_JSON.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    cost = float(report.get("cost", DEFAULT_ROUND_TRIP_COST))
+    dedup = bool(report.get("dedup", False))
 
     lines: list[str] = []
     lines.append("# 玉姐精选评分回测报告\n")
     lines.append(f"信号总数：{report['signal_count']}\n")
     lines.append(f"持有期：{HORIZONS} 天（信号日收盘买入，持有 N 天收盘卖出）\n")
     lines.append(f"评分分桶：{', '.join(b[2] for b in SCORE_BUCKETS)}\n\n")
+    lines.extend(format_assumptions_md(cost=cost, dedup=dedup))
 
     lines.append("## 一、整体表现 vs 同股随机入场基准\n")
-    lines.append("| 持有期 | 信号数 | 命中率 | 平均收益 | 中位收益 | 基准收益 | 超额 |")
-    lines.append("|--------|--------|--------|----------|----------|----------|------|")
+    lines.append(
+        "| 持有期 | 样本数 | 毛命中率 | 毛均值 | 净命中率 | 净均值 | 净中位 "
+        "| 基准 | 净超额 | Sharpe | MaxDD(序列) | 盈亏比 | t值 | p值 |"
+    )
+    lines.append("|--------|--------|---------|--------|---------|--------|--------|"
+                 "------|--------|--------|------------|--------|-----|-----|")
     for h in HORIZONS:
         r = report["horizons"].get(h)
         if not r:
             continue
         lines.append(
-            f"| {h}天 | {r['n']} | {r['hit_rate']*100:.1f}% | "
-            f"{_fmt_pct(r['mean_ret'])} | {_fmt_pct(r['median_ret'])} | "
-            f"{_fmt_pct(r['baseline_mean_ret'])} | {_fmt_pct(r['excess'])} |"
+            f"| {h}天 | {r['n']} | {r['hit_rate']*100:.1f}% | {_fmt_pct(r['mean_ret'])} | "
+            f"{r.get('net_hit_rate', r['hit_rate'])*100:.1f}% | "
+            f"{_fmt_pct(r.get('net_mean_ret', r['mean_ret']))} | "
+            f"{_fmt_pct(r.get('net_median_ret', r['median_ret']))} | "
+            f"{_fmt_pct(r['baseline_mean_ret'])} | "
+            f"**{_fmt_pct(r.get('net_excess', r['excess']))}** | "
+            f"{_fmt_num(r.get('sharpe'))} | "
+            f"{_fmt_pct(r.get('max_drawdown', 0.0))} | "
+            f"{_fmt_num(r.get('win_loss_ratio'))} | "
+            f"{_fmt_num(r.get('t_stat'))} | "
+            f"{_fmt_num(r.get('p_value'), 4)} |"
         )
     lines.append("")
 
-    lines.append("## 二、按评分分桶（检验区分度）\n")
+    lines.append("## 二、按评分分桶（检验区分度，含扣费后指标）\n")
     for h in HORIZONS:
         lines.append(f"### 持有 {h} 天\n")
-        lines.append("| 评分档 | 样本数 | 命中率 | 平均收益 | 中位收益 |")
-        lines.append("|--------|--------|--------|----------|----------|")
+        lines.append("| 评分档 | 样本数 | 净胜率 | 净均值 | 净中位 | 净超额 | Sharpe | 盈亏比 | t值 |")
+        lines.append("|--------|--------|--------|--------|--------|--------|--------|--------|-----|")
         for _lo, _hi, label in SCORE_BUCKETS:
             r = report["buckets"].get(h, {}).get(label)
             if not r:
                 continue
             lines.append(
-                f"| {label} | {r['n']} | {r['hit_rate']*100:.1f}% | "
-                f"{_fmt_pct(r['mean_ret'])} | {_fmt_pct(r['median_ret'])} |"
+                f"| {label} | {r['n']} | {r.get('net_hit_rate', r['hit_rate'])*100:.1f}% | "
+                f"{_fmt_pct(r.get('net_mean_ret', r['mean_ret']))} | "
+                f"{_fmt_pct(r.get('net_median_ret', r['median_ret']))} | "
+                f"{_fmt_pct(r.get('net_excess', r['excess']))} | "
+                f"{_fmt_num(r.get('sharpe'))} | "
+                f"{_fmt_num(r.get('win_loss_ratio'))} | "
+                f"{_fmt_num(r.get('t_stat'))} |"
+            )
+        lines.append("")
+
+    if report.get("yearly", {}).get(20):
+        lines.append("## 三、分年份表现（20 天持有期）\n")
+        lines.append("| 年份 | 样本数 | 净胜率 | 净均值 | 净中位 | 基准 | 净超额 | t值 |")
+        lines.append("|------|--------|--------|--------|--------|------|--------|-----|")
+        for yr, yr_stats in sorted(report["yearly"][20].items()):
+            lines.append(
+                f"| {yr} | {yr_stats['n']} | {yr_stats['net_hit_rate']*100:.1f}% | "
+                f"{_fmt_pct(yr_stats['net_mean_ret'])} | {_fmt_pct(yr_stats['net_median_ret'])} | "
+                f"{_fmt_pct(yr_stats['baseline_mean_ret'])} | "
+                f"**{_fmt_pct(yr_stats['net_excess'])}** | {_fmt_num(yr_stats['t_stat'])} |"
             )
         lines.append("")
 
     lines.append("## 结论要点\n")
-    lines.append("- 若「超额」稳定为正，说明玉姐精选相对随机选时有 alpha；")
-    lines.append("- 若高评分档平均收益单调高于低分档，说明评分有区分度；")
-    lines.append("- 命中率 > 50% 且平均收益为正，说明信号方向有效。\n")
+    lines.append("- 若扣费后「净超额」稳定为正且 `|t| >= 2`（`p < 0.05`），说明玉姐精选相对随机选时有统计显著 alpha；")
+    lines.append("- 若高评分档净均值与净中位数单调高于低分档，且分年份一致，说明评分具有稳健区分度；")
+    lines.append("- 仅毛收益为正而扣费后为负的短周期信号不适合实盘。\n")
 
     REPORT_MD.write_text("\n".join(lines), encoding="utf-8")
     print(f"报告已写入：{REPORT_MD}")
@@ -760,12 +851,20 @@ def main():
     ap.add_argument("--datalen", type=int, default=1024, help="历史拉取天数")
     ap.add_argument("--sample", type=int, default=400, help="网格扫描抽样股票数")
     ap.add_argument("--horizon", type=int, default=20, help="网格扫描持有期")
+    ap.add_argument("--cost", type=float, default=DEFAULT_ROUND_TRIP_COST,
+                    help="双边交易成本与滑点比例(默认 0.0020 = 0.20%)")
+    ap.add_argument("--no-dedup", action="store_true", help="关闭单股按持有期的信号去重叠")
     args = ap.parse_args()
 
     if args.cmd in ("prepare", "all"):
         prepare_history(limit=args.limit, workers=args.workers, datalen=args.datalen)
     if args.cmd in ("backtest", "all"):
-        report = run_backtest(limit=args.limit, workers=max(8, args.workers // 2))
+        report = run_backtest(
+            limit=args.limit,
+            workers=max(8, args.workers // 2),
+            cost=args.cost,
+            dedup=not args.no_dedup,
+        )
         write_report(report)
         print_summary(report)
     if args.cmd == "grid":

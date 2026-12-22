@@ -129,3 +129,42 @@ def test_grid_signal_strat_unknown_raises():
     inds = bt._indicators(df)
     with pytest.raises(ValueError):
         bt._grid_signal_strat(inds, "unknown", {})
+
+
+def test_aggregate_and_report_include_cost_risk_and_yearly(monkeypatch, tmp_path):
+    """_aggregate 与 write_report 应输出扣费净收益、风险指标、t/p 值及分年表。"""
+    monkeypatch.setattr(bt, "REPORT_MD", tmp_path / "b.md")
+    monkeypatch.setattr(bt, "REPORT_JSON", tmp_path / "b.json")
+    sig_rets = {sid: {h: [] for h in bt.HORIZONS} for sid, _, _ in bt.SIGNAL_FNS}
+    sig_dated = {sid: {h: [] for h in bt.HORIZONS} for sid, _, _ in bt.SIGNAL_FNS}
+    sig_count = {sid: 0 for sid, _, _ in bt.SIGNAL_FNS}
+    sig_rets["macd"][20] = [0.05, -0.02, 0.04, 0.01]
+    sig_dated["macd"][20] = [
+        ("20230201", 0.05),
+        ("20230501", -0.02),
+        ("20240301", 0.04),
+        ("20240801", 0.01),
+    ]
+    sig_count["macd"] = 4
+    baseline_acc = {h: [0.01 * h, h] for h in bt.HORIZONS}
+    baseline_year_acc = {20: {"2023": [0.01, 1], "2024": [0.005, 1]}}
+
+    report = bt._aggregate(
+        sig_rets,
+        sig_count,
+        baseline_acc,
+        cost=0.002,
+        dedup=True,
+        sig_dated_rets=sig_dated,
+        baseline_year_acc=baseline_year_acc,
+    )
+    h20 = report["strategies"]["macd"]["horizons"]["20"]
+    assert h20["net_mean_ret"] == pytest.approx(h20["mean_ret"] - 0.002)
+    assert "sharpe" in h20 and "t_stat" in h20 and "p_value" in h20
+    assert set(report["strategies"]["macd"]["yearly"]["20"].keys()) == {"2023", "2024"}
+
+    bt.write_report(report)
+    md = (tmp_path / "b.md").read_text(encoding="utf-8")
+    assert "回测假设与局限说明" in md
+    assert "20天净超额" in md
+    assert "分年表现" in md

@@ -24,6 +24,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from backtest_metrics import (
+    DEFAULT_ROUND_TRIP_COST,
+    compute_return_stats,
+    compute_yearly_breakdown,
+    dedup_signal_indices,
+    format_assumptions_md,
+)
 from strategy_engine import CACHE_DB  # noqa: F401  (re-export 兼容)
 from strategy_indicators import (
     DEFAULT_STRATEGY_PARAMS,  # noqa: F401  (re-export 兼容)
@@ -290,12 +297,21 @@ def _load_code(code: str) -> pd.DataFrame | None:
     return df.sort_values("date").reset_index(drop=True)
 
 
-def run_backtest(limit: int = 0, workers: int = 16, sample: int = 0) -> dict:
-    """对 19 个内置策略批量回测,返回每策略的整体表现 + 基准对比。
+def run_backtest(
+    limit: int = 0,
+    workers: int = 16,
+    sample: int = 0,
+    cost: float = DEFAULT_ROUND_TRIP_COST,
+    dedup: bool = True,
+) -> dict:
+    """对内置策略批量回测,返回每策略的扣费前/扣费后表现 + 基准对比 + 分年拆解。
 
-    为控制内存,采用分批策略:每批处理完即把 sig_rets 转为 numpy 数组,
-    避免大列表长期驻留。workers>1 时某些 compute_* 函数非线程安全,
-    建议用 workers=1。
+    Args:
+        limit: 仅处理前 N 只股票(调试)
+        workers: 并发线程数(保留参数兼容)
+        sample: 随机抽样 N 只(0=全量)
+        cost: 双边交易成本与滑点(默认 0.0020 = 0.20%)
+        dedup: 是否按持有期对单股信号去重叠(默认 True)
     """
     codes = _get_universe_codes()
     if limit:
@@ -304,13 +320,20 @@ def run_backtest(limit: int = 0, workers: int = 16, sample: int = 0) -> dict:
         import random
         rng = random.Random(42)
         codes = rng.sample(codes, sample)
-    print(f"== 内置策略回测 == 股票 {len(codes)} 只,策略 {len(SIGNAL_FNS)} 个,持有期 {HORIZONS} 天")
+    print(
+        f"== 内置策略回测 == 股票 {len(codes)} 只,策略 {len(SIGNAL_FNS)} 个,"
+        f"持有期 {HORIZONS} 天,成本 {cost*100:.2f}%,去重={'开' if dedup else '关'}"
+    )
     t0 = time.time()
 
     # 每策略:信号前向收益(用 list 累积,完成后转 np.array 释放)
     sig_rets: dict[str, dict[int, list[float]]] = {sid: {h: [] for h in HORIZONS} for sid, _, _ in SIGNAL_FNS}
+    sig_dated_rets: dict[str, dict[int, list[tuple[str, float]]]] = {
+        sid: {h: [] for h in HORIZONS} for sid, _, _ in SIGNAL_FNS
+    }
     sig_count: dict[str, int] = {sid: 0 for sid, _, _ in SIGNAL_FNS}
     baseline_acc = {h: [0.0, 0] for h in HORIZONS}
+    baseline_year_acc: dict[int, dict[str, list[float]]] = {h: {} for h in HORIZONS}
 
     done = 0
 
@@ -320,6 +343,7 @@ def run_backtest(limit: int = 0, workers: int = 16, sample: int = 0) -> dict:
             return None
         try:
             inds = _indicators(df)
+            inds["_dates"] = df["date"].astype(str).values
         except Exception:
             return None
         return inds
@@ -332,6 +356,7 @@ def run_backtest(limit: int = 0, workers: int = 16, sample: int = 0) -> dict:
         if inds is None:
             continue
         closes = inds["close"].values
+        dates = inds["_dates"]
         n = len(closes)
         # 各策略信号
         for sid, _name, fn in SIGNAL_FNS:
@@ -341,47 +366,91 @@ def run_backtest(limit: int = 0, workers: int = 16, sample: int = 0) -> dict:
             except Exception:
                 continue
             sig_arr = sig.values
-            for i in range(WARMUP, n):
-                if not sig_arr[i]:
-                    continue
-                sig_count[sid] += 1
-                for h in HORIZONS:
+            raw_indices = [i for i in range(WARMUP, n) if sig_arr[i]]
+            sig_count[sid] += len(raw_indices)
+            for h in HORIZONS:
+                idxs = dedup_signal_indices(raw_indices, h) if dedup else raw_indices
+                for i in idxs:
                     j = i + h
                     if j < n:
-                        sig_rets[sid][h].append(float(closes[j] / closes[i] - 1))
+                        ret = float(closes[j] / closes[i] - 1)
+                        sig_rets[sid][h].append(ret)
+                        sig_dated_rets[sid][h].append((str(dates[i]), ret))
         # 基准:同股全日期(预热后)随机入场平均前向收益
         for h in HORIZONS:
             for i in range(WARMUP, n - h):
-                baseline_acc[h][0] += closes[i + h] / closes[i] - 1
+                r = float(closes[i + h] / closes[i] - 1)
+                baseline_acc[h][0] += r
                 baseline_acc[h][1] += 1
+                yr = str(dates[i])[:4]
+                if len(yr) == 4 and yr.isdigit():
+                    acc = baseline_year_acc[h].setdefault(yr, [0.0, 0])
+                    acc[0] += r
+                    acc[1] += 1
         # 释放 inds 引用
         del inds
 
     print(f"回测完成,耗时 {time.time()-t0:.0f}s")
-    return _aggregate(sig_rets, sig_count, baseline_acc)
+    return _aggregate(
+        sig_rets,
+        sig_count,
+        baseline_acc,
+        cost=cost,
+        dedup=dedup,
+        sig_dated_rets=sig_dated_rets,
+        baseline_year_acc=baseline_year_acc,
+    )
 
 
-def _aggregate(sig_rets: dict, sig_count: dict, baseline_acc: dict) -> dict:
-    """按策略汇总前向收益、命中率、超额。键统一用字符串(便于 JSON 序列化和前端读取)。"""
-    report = {"strategies": {}, "horizons": [h for h in HORIZONS]}
-    base = {str(h): (baseline_acc[h][0] / baseline_acc[h][1] if baseline_acc[h][1] else 0.0)
-            for h in HORIZONS}
+def _aggregate(
+    sig_rets: dict,
+    sig_count: dict,
+    baseline_acc: dict,
+    cost: float = DEFAULT_ROUND_TRIP_COST,
+    dedup: bool = False,
+    sig_dated_rets: dict | None = None,
+    baseline_year_acc: dict | None = None,
+) -> dict:
+    """按策略汇总前向收益、扣费净收益、命中率、风险与显著性指标及分年份拆解。"""
+    report = {
+        "strategies": {},
+        "horizons": [h for h in HORIZONS],
+        "cost": float(cost),
+        "dedup": bool(dedup),
+    }
+    base = {
+        str(h): (baseline_acc[h][0] / baseline_acc[h][1] if baseline_acc[h][1] else 0.0)
+        for h in HORIZONS
+    }
     report["baseline"] = base
 
+    base_by_year: dict[str, dict[str, float]] = {}
+    if baseline_year_acc:
+        for h in HORIZONS:
+            ymap = baseline_year_acc.get(h, {})
+            base_by_year[str(h)] = {
+                yr: (acc[0] / acc[1] if acc[1] else 0.0) for yr, acc in ymap.items()
+            }
+    report["baseline_by_year"] = base_by_year
+
     for sid, name, _fn in SIGNAL_FNS:
-        st = {"id": sid, "name": name, "signal_count": sig_count[sid], "horizons": {}}
+        st = {"id": sid, "name": name, "signal_count": sig_count[sid], "horizons": {}, "yearly": {}}
         for h in HORIZONS:
             rets = sig_rets[sid][h]
             if not rets:
                 continue
-            arr = np.array(rets)
-            st["horizons"][str(h)] = {
-                "n": int(len(arr)),
-                "hit_rate": float((arr > 0).mean()),
-                "mean_ret": float(arr.mean()),
-                "median_ret": float(np.median(arr)),
-                "excess": float(arr.mean() - base[str(h)]),
-            }
+            stats = compute_return_stats(rets, baseline_mean=base[str(h)], horizon=h, cost=cost)
+            if stats:
+                st["horizons"][str(h)] = stats
+            if sig_dated_rets:
+                dated = sig_dated_rets.get(sid, {}).get(h, [])
+                if dated:
+                    st["yearly"][str(h)] = compute_yearly_breakdown(
+                        dated,
+                        baseline_by_year=base_by_year.get(str(h)),
+                        horizon=h,
+                        cost=cost,
+                    )
         report["strategies"][sid] = st
     return report
 
@@ -395,14 +464,21 @@ def _fmt_pct(x: float) -> str:
     return f"{x*100:+.2f}%"
 
 
+def _fmt_num(x: float | None, digits: int = 2) -> str:
+    return "-" if x is None else f"{x:.{digits}f}"
+
+
 def write_report(report: dict) -> None:
     REPORT_JSON.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     horizons = report["horizons"]
+    cost = float(report.get("cost", DEFAULT_ROUND_TRIP_COST))
+    dedup = bool(report.get("dedup", False))
     lines: list[str] = []
     lines.append("# 内置策略批量回测报告\n")
     lines.append(f"持有期：{horizons} 天（信号日收盘买入,持有 N 天收盘卖出）\n")
     lines.append("基准：同股随机入场平均前向收益\n")
     lines.append(f"策略数：{len(report['strategies'])}\n\n")
+    lines.extend(format_assumptions_md(cost=cost, dedup=dedup))
 
     # 基准
     lines.append("## 基准收益（同股随机入场）\n")
@@ -412,46 +488,87 @@ def write_report(report: dict) -> None:
         lines.append(f"| {h}天 | {_fmt_pct(report['baseline'][str(h)])} |")
     lines.append("")
 
-    # 按策略一表汇总(以 20 天持有期为排序基准)
-    lines.append("## 各策略表现（按 20 天超额降序）\n")
-    lines.append("| 策略 | 信号数 | 5天超额 | 10天超额 | 20天超额 | 60天超额 | 20天命中率 | 20天平均 |")
-    lines.append("|------|--------|---------|---------|---------|---------|-----------|---------|")
+    # 按策略一表汇总(以 20 天扣费后超额降序)
+    lines.append("## 各策略表现（按 20 天扣费后超额降序）\n")
+    lines.append(
+        "| 策略 | 信号数 | 5天净超额 | 10天净超额 | 20天净超额 | 60天净超额 "
+        "| 20天净胜率 | 20天中位 | 20天Sharpe | 20天盈亏比 | 20天t值 |"
+    )
+    lines.append("|------|--------|----------|-----------|-----------|-----------|"
+                 "-----------|---------|-----------|-----------|---------|")
     strats = list(report["strategies"].values())
-    strats.sort(key=lambda s: -s["horizons"].get("20", {}).get("excess", -999))
+    strats.sort(key=lambda s: -s["horizons"].get("20", {}).get("net_excess", -999))
     for s in strats:
         h = s["horizons"]
+
         def _fmt_ex(d, key):
             v = d.get(str(key), {})
-            return _fmt_pct(v["excess"]) if v else "-"
+            if not v:
+                return "-"
+            return _fmt_pct(v.get("net_excess", v["excess"]))
+
         e5 = _fmt_ex(h, 5)
         e10 = _fmt_ex(h, 10)
         e20 = _fmt_ex(h, 20)
         e60 = _fmt_ex(h, 60)
         h20 = h.get("20", {})
-        hr = f"{h20['hit_rate']*100:.1f}%" if h20 else "-"
-        mr = _fmt_pct(h20["mean_ret"]) if h20 else "-"
-        lines.append(f"| {s['name']} | {s['signal_count']} | {e5} | {e10} | {e20} | {e60} | {hr} | {mr} |")
+        hr = f"{h20.get('net_hit_rate', h20['hit_rate'])*100:.1f}%" if h20 else "-"
+        med = _fmt_pct(h20.get("net_median_ret", h20["median_ret"])) if h20 else "-"
+        sh = _fmt_num(h20.get("sharpe")) if h20 else "-"
+        wlr = _fmt_num(h20.get("win_loss_ratio")) if h20 else "-"
+        tv = _fmt_num(h20.get("t_stat")) if h20 else "-"
+        lines.append(
+            f"| {s['name']} | {s['signal_count']} | {e5} | {e10} | {e20} | {e60} "
+            f"| {hr} | {med} | {sh} | {wlr} | {tv} |"
+        )
     lines.append("")
 
     # 各策略分持有期详情
     lines.append("## 各策略分持有期详情\n")
     for s in strats:
         lines.append(f"### {s['name']}（信号 {s['signal_count']} 条）\n")
-        lines.append("| 持有期 | 样本数 | 命中率 | 平均收益 | 中位收益 | 基准 | 超额 |")
-        lines.append("|--------|--------|--------|---------|---------|------|------|")
+        lines.append(
+            "| 持有期 | 样本数 | 毛命中率 | 毛均值 | 净命中率 | 净均值 | 净中位 "
+            "| 基准 | 净超额 | Sharpe | MaxDD(序列) | 盈亏比 | t值 | p值 |"
+        )
+        lines.append("|--------|--------|---------|--------|---------|--------|--------|"
+                     "------|--------|--------|------------|--------|-----|-----|")
         for h in horizons:
             r = s["horizons"].get(str(h))
             if not r:
                 continue
             lines.append(
-                f"| {h}天 | {r['n']} | {r['hit_rate']*100:.1f}% | "
-                f"{_fmt_pct(r['mean_ret'])} | {_fmt_pct(r['median_ret'])} | "
-                f"{_fmt_pct(report['baseline'][str(h)])} | **{_fmt_pct(r['excess'])}** |"
+                f"| {h}天 | {r['n']} | {r['hit_rate']*100:.1f}% | {_fmt_pct(r['mean_ret'])} | "
+                f"{r.get('net_hit_rate', r['hit_rate'])*100:.1f}% | "
+                f"{_fmt_pct(r.get('net_mean_ret', r['mean_ret']))} | "
+                f"{_fmt_pct(r.get('net_median_ret', r['median_ret']))} | "
+                f"{_fmt_pct(report['baseline'][str(h)])} | "
+                f"**{_fmt_pct(r.get('net_excess', r['excess']))}** | "
+                f"{_fmt_num(r.get('sharpe'))} | "
+                f"{_fmt_pct(r.get('max_drawdown', 0.0))} | "
+                f"{_fmt_num(r.get('win_loss_ratio'))} | "
+                f"{_fmt_num(r.get('t_stat'))} | "
+                f"{_fmt_num(r.get('p_value'), 4)} |"
             )
         lines.append("")
 
+        y20 = s.get("yearly", {}).get("20")
+        if y20:
+            lines.append(f"#### {s['name']} 20 天持有期分年表现\n")
+            lines.append("| 年份 | 样本数 | 净胜率 | 净均值 | 净中位 | 基准 | 净超额 | t值 |")
+            lines.append("|------|--------|--------|--------|--------|------|--------|-----|")
+            for yr, yr_stats in sorted(y20.items()):
+                lines.append(
+                    f"| {yr} | {yr_stats['n']} | {yr_stats['net_hit_rate']*100:.1f}% | "
+                    f"{_fmt_pct(yr_stats['net_mean_ret'])} | {_fmt_pct(yr_stats['net_median_ret'])} | "
+                    f"{_fmt_pct(yr_stats['baseline_mean_ret'])} | "
+                    f"**{_fmt_pct(yr_stats['net_excess'])}** | {_fmt_num(yr_stats['t_stat'])} |"
+                )
+            lines.append("")
+
     lines.append("## 结论要点\n")
-    lines.append("- 超额稳定为正 → 该策略有 alpha；持续为负 → 信号反向或失效。\n")
+    lines.append("- 扣费后净超额稳定为正、`|t| >= 2`（`p < 0.05`）且分年份表现不集中在单一年份 → 策略更可信。\n")
+    lines.append("- 若毛超额为正但扣费后转负 → 交易成本吞噬了边缘收益，不适合短周期实盘。\n")
     lines.append("- 信号数过少(<100)的统计意义弱,需谨慎解读。\n")
     lines.append("- 麻雀战术是止盈策略,无买入信号,信号数为 0 属正常。\n")
     REPORT_MD.write_text("\n".join(lines), encoding="utf-8")
@@ -803,10 +920,19 @@ def main():
     ap.add_argument("--sample", type=int, default=0, help="随机抽样 N 只(0=全量)")
     ap.add_argument("--workers", type=int, default=16, help="并发线程数")
     ap.add_argument("--horizon", type=int, default=20, help="网格扫描持有期")
+    ap.add_argument("--cost", type=float, default=DEFAULT_ROUND_TRIP_COST,
+                    help="双边交易成本与滑点比例(默认 0.0020 = 0.20%)")
+    ap.add_argument("--no-dedup", action="store_true", help="关闭单股按持有期的信号去重叠")
     args = ap.parse_args()
 
     if args.cmd in ("backtest", "all"):
-        report = run_backtest(limit=args.limit, workers=args.workers, sample=args.sample)
+        report = run_backtest(
+            limit=args.limit,
+            workers=args.workers,
+            sample=args.sample,
+            cost=args.cost,
+            dedup=not args.no_dedup,
+        )
         write_report(report)
         print_summary(report)
     if args.cmd in ("grid", "all"):
