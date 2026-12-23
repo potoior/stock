@@ -230,8 +230,8 @@ def score_series(code: str, params: dict) -> pd.DataFrame | None:
     green = (bar < 0) & (bar > bar.shift(1))
     # --- 4. MOS 底背离 ---
     mos_bottom = pd.Series(bottom, index=df.index)
-    # --- 5. MOS 绿柱缩短（死叉段内）---
-    mos_green = pd.Series(has_death, index=df.index) & (bar < 0) & (bar > bar.shift(1))
+    # --- 5. MOS 绿柱缩短（死叉段内：与 yujie_scan.score_stock 口径对齐，加 diff < dea 区分 macd_green）---
+    mos_green = pd.Series(has_death, index=df.index) & (bar < 0) & (bar > bar.shift(1)) & (diff < dea)
     # --- 6. 突破 + 金叉 ---
     period = int(params["breakout"]["period"])
     prev_high = high.rolling(period).max().shift(1)

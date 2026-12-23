@@ -2451,11 +2451,11 @@ def verdict_from_votes(buy_n: int, sell_n: int, total_n: int) -> tuple:
     if buy_n >= min_votes and buy_n > sell_n:
         return "买入", "⬆"
     if sell_n >= min_votes and sell_n > buy_n:
-        return "卖出", "⇅"
+        return "卖出", "⬇"
     if buy_n >= 3 and buy_n >= sell_n * 2:
         return "买入", "⬆"
     if sell_n >= 3 and sell_n >= buy_n * 2:
-        return "卖出", "⇅"
+        return "卖出", "⬇"
     return "观望", "⏸"
 
 
