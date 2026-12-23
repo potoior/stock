@@ -41,6 +41,7 @@ from strategy_indicators import (
     compute_kdj,
     compute_macd,
     compute_psy,
+    compute_rsi,
     compute_sar,
     compute_tower,
 )
@@ -74,6 +75,7 @@ def _indicators(df: pd.DataFrame) -> dict:
     psy = compute_psy(df)
     bias1, bias2, bias3 = compute_bias(df)
     pdi, mdi, adx = compute_dmi(df)
+    rsi6, rsi12 = compute_rsi(df, 6, 12)
     sar, _trend = compute_sar(df)
     bbu, bbm, bbl = compute_bbiboll(df)
     tower = compute_tower(df)
@@ -85,6 +87,7 @@ def _indicators(df: pd.DataFrame) -> dict:
         "boll_u": boll_u, "boll_m": boll_m, "boll_l": boll_l,
         "psy": psy, "bias1": bias1, "bias2": bias2, "bias3": bias3,
         "pdi": pdi, "mdi": mdi, "adx": adx,
+        "rsi6": rsi6, "rsi12": rsi12,
         "sar": pd.Series(sar, index=df.index),
         "bbu": bbu, "bbm": bbm, "bbl": bbl,
         "tower": tower,
@@ -172,7 +175,7 @@ def signal_ma_combo(inds: dict, p: dict) -> pd.Series:
     ma_m = inds["close"].rolling(mid).mean()
     ma_l = inds["close"].rolling(long_).mean()
     bull = (inds["close"] > ma_s) & (ma_s > ma_m) & (ma_m > ma_l)
-    prev_bull = bull.shift(1).fillna(False).astype(bool)
+    prev_bull = bull.shift(1, fill_value=False).astype(bool)
     return bull & ~prev_bull
 
 
@@ -198,7 +201,7 @@ def signal_three_third(inds: dict, p: dict) -> pd.Series:
     ma2 = inds["close"].rolling(p2).mean()
     ma3 = inds["close"].rolling(p3).mean()
     above = (inds["close"] > ma1) & (inds["close"] > ma2) & (inds["close"] > ma3)
-    prev_above = above.shift(1).fillna(False).astype(bool)
+    prev_above = above.shift(1, fill_value=False).astype(bool)
     return above & ~prev_above
 
 
@@ -247,6 +250,60 @@ def signal_dmi_psy(inds: dict, p: dict) -> pd.Series:
     return (inds["pdi"] < pdi_threshold) & (inds["psy"] <= psy_threshold)
 
 
+def signal_rsi(inds: dict, p: dict) -> pd.Series:
+    """RSI 金叉: RSI6 上穿 RSI12 且处于相对低位(RSI6 < 50)。"""
+    r1 = inds["rsi6"]
+    r2 = inds["rsi12"]
+    return _cross_up(r1, r2) & (r1 < float(p.get("buy_max", 50)))
+
+
+def signal_trend_follow(inds: dict, p: dict) -> pd.Series:
+    """顺势交易: 站上 MA20/MA60 多头且收盘创近 20 日新高(首次突破)。"""
+    close = inds["close"]
+    ma20, ma60 = inds["ma20"], inds["ma60"]
+    prev_hi = inds["high"].rolling(20).max().shift(1)
+    cond = (close > ma20) & (ma20 > ma60) & (close > prev_hi)
+    return cond & ~cond.shift(1, fill_value=False).astype(bool)
+
+
+def signal_high_volume(inds: dict, p: dict) -> pd.Series:
+    """高量柱战法: 成交量 >= 近 20 日均量 * 2 且收阳线站上 5 日线。"""
+    close, vol = inds["close"], inds["volume"]
+    avg_vol = vol.rolling(20).mean().shift(1)
+    up_day = close > close.shift(1)
+    return (vol >= avg_vol * float(p.get("vol_mult", 2.0))) & up_day & (close > inds["ma5"])
+
+
+def signal_dragon_pullback(inds: dict, p: dict) -> pd.Series:
+    """龙回头(日线简化): 近 20 日有过 >=9.5% 大涨, 缩量回踩 MA20 附近企稳收阳。"""
+    close, vol = inds["close"], inds["volume"]
+    pct = close.pct_change()
+    had_surge = (pct >= 0.095).rolling(20).max().shift(1).fillna(0) > 0
+    near_ma20 = (close >= inds["ma20"] * 0.97) & (close <= inds["ma20"] * 1.04)
+    shrink_vol = vol < vol.rolling(5).mean().shift(1) * 1.1
+    rebound = close > close.shift(1)
+    return had_surge & near_ma20 & shrink_vol & rebound
+
+
+def signal_bottom_ma(inds: dict, p: dict) -> pd.Series:
+    """均线识底: 此前 MA20 < MA60 弱势, 价格放量上穿 MA20 且 MA5 拐头向上。"""
+    close, vol = inds["close"], inds["volume"]
+    ma5, ma20, ma60 = inds["ma5"], inds["ma20"], inds["ma60"]
+    cross_ma20 = _cross_up(close, ma20)
+    was_weak = ma20.shift(1) < ma60.shift(1)
+    ma5_up = ma5 > ma5.shift(1)
+    vol_ok = vol > vol.rolling(5).mean().shift(1)
+    return cross_ma20 & was_weak & ma5_up & vol_ok
+
+
+def signal_gap(inds: dict, p: dict) -> pd.Series:
+    """向上跳空缺口: 今日最低价高于昨日最高价一定比例(默认 >= 1%)且放量。"""
+    gap_pct = float(p.get("gap_pct", 0.01))
+    prev_hi = inds["high"].shift(1)
+    vol_ok = inds["volume"] > inds["volume"].rolling(5).mean().shift(1)
+    return (prev_hi > 0) & (inds["low"] > prev_hi * (1.0 + gap_pct)) & vol_ok
+
+
 # 策略注册表:(id, name, signal_fn)
 SIGNAL_FNS = [
     ("macd", "MACD金叉死叉", signal_macd),
@@ -268,6 +325,12 @@ SIGNAL_FNS = [
     ("volume_div", "量价背离", signal_volume_div),
     ("resonance", "三指标共振", signal_resonance),
     ("dmi_psy", "DMI+PSY超跌", signal_dmi_psy),
+    ("rsi", "RSI金叉", signal_rsi),
+    ("trend_follow", "顺势交易", signal_trend_follow),
+    ("high_volume", "高量柱战法", signal_high_volume),
+    ("dragon_pullback", "龙回头", signal_dragon_pullback),
+    ("bottom_ma", "均线识底", signal_bottom_ma),
+    ("gap", "向上跳空缺口", signal_gap),
 ]
 
 
