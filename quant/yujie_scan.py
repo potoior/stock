@@ -61,10 +61,10 @@ DEFAULT_PARAMS = {
     },
     "mos": {
         "bottom_score": 1,
-        "green_shrink_score": 1,
+        "green_shrink_score": 0,  # 数学上与 macd_green 恒等价(r=+1.0000),默认关闭防重复计分
     },
     "breakout": {
-        "score": 2,
+        "score": 0,  # 50万样本诊断净超额 -0.99% / 胜率 35.9%,默认关闭(可通过 config.json 恢复)
         "period": 20,  # 突破近 N 日高点
     },
     "rsi": {
@@ -73,7 +73,7 @@ DEFAULT_PARAMS = {
         "p2": 12,
     },
     "bull_ma": {
-        "score": 1,
+        "score": 0,  # 50万样本诊断 RankIC -0.0422 / t=-5.55,默认关闭(可通过 config.json 恢复)
         "m1": 5,
         "m2": 10,
         "m3": 20,
@@ -218,20 +218,20 @@ def score_stock(code: str, params: dict, df=None) -> tuple[float, list, dict | N
         hits.append(_hit_label("mos_bottom"))
         detail["mos_bottom"] = True
 
-    # 5. MOS 绿色柱子变短(死叉段内: DIFF<DEA 时柱子缩短为反转信号)
-    #    修正: 旧版只比 bar_v < 0 > bar_prev,与第3条 macd_green 完全等价导致重复加分
-    #    新版加死叉段判定 diff < dea,与 macd_green 区分开
-    if mos["cl1"] is not None and bar_v < 0 and bar_v > bar_prev and d < e:
-        score += float(params["mos"]["green_shrink_score"])
+    # 5. MOS 绿色柱子变短(权重为 0 时不计分也不加入 hits,避免与 macd_green 重复)
+    mos_green_w = float(params["mos"]["green_shrink_score"])
+    if mos_green_w > 0 and mos["cl1"] is not None and bar_v < 0 and bar_v > bar_prev and d < e:
+        score += mos_green_w
         hits.append(_hit_label("mos_green"))
         detail["mos_green"] = True
 
     # 6. 突破信号：突破近 N 日高点 + MACD 金叉
+    breakout_w = float(params["breakout"]["score"])
     period = int(params["breakout"]["period"])
-    if i >= period:
+    if breakout_w > 0 and i >= period:
         prev_high = float(high.iloc[i - period : i].max())
         if golden and price > prev_high:
-            score += float(params["breakout"]["score"])
+            score += breakout_w
             hits.append(_hit_label("breakout"))
             detail["breakout"] = True
 
@@ -242,12 +242,17 @@ def score_stock(code: str, params: dict, df=None) -> tuple[float, list, dict | N
         detail["rsi_golden"] = True
 
     # 8. 多线多头
+    bull_ma_w = float(params["bull_ma"]["score"])
     ma_s = ma_cache.get(m1)
     ma_m = ma_cache.get(m2)
     ma_l = ma_cache.get(m3)
     ma_l4 = ma_cache.get(m4)
-    if all(v is not None for v in (ma_s, ma_m, ma_l, ma_l4)) and price > ma_s > ma_m > ma_l > ma_l4:
-        score += float(params["bull_ma"]["score"])
+    if (
+        bull_ma_w > 0
+        and all(v is not None for v in (ma_s, ma_m, ma_l, ma_l4))
+        and price > ma_s > ma_m > ma_l > ma_l4
+    ):
+        score += bull_ma_w
         hits.append(_hit_label("bull_ma"))
         detail["bull_ma"] = True
 

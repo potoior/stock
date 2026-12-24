@@ -57,11 +57,21 @@ def test_score_series_last_day_matches_score_stock(monkeypatch, tmp_path):
 
     sc, hits, _ = yujie_scan.score_stock("000001", params)
     assert last_score == pytest.approx(sc, abs=0.05)
-    # 命中规则数也应一致
-    last_hits = int(
-        s[["macd_golden", "macd_near", "macd_green", "mos_bottom", "mos_green",
-           "breakout", "rsi_golden", "bull_ma", "low_pos", "drawdown"]].iloc[-1].sum()
-    )
+    # 命中规则数也应与启用权重(>0)的规则一致
+    weight_pos = {
+        "macd_golden": params["macd"]["golden_score"] > 0,
+        "macd_near": params["macd"]["near_score"] > 0,
+        "macd_green": params["macd"]["green_shrink_score"] > 0,
+        "mos_bottom": params["mos"]["bottom_score"] > 0,
+        "mos_green": params["mos"]["green_shrink_score"] > 0,
+        "breakout": params["breakout"]["score"] > 0,
+        "rsi_golden": params["rsi"]["score"] > 0,
+        "bull_ma": params["bull_ma"]["score"] > 0,
+        "low_pos": params["low_pos"]["score"] > 0,
+        "drawdown": params["drawdown"]["score"] > 0,
+    }
+    active_cols = [c for c, on in weight_pos.items() if on]
+    last_hits = int(s[active_cols].iloc[-1].sum())
     assert last_hits == len(hits)
 
 
