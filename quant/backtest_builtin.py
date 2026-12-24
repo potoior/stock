@@ -15,6 +15,7 @@
 
 import argparse
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -23,6 +24,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+log = logging.getLogger("quant.backtest_builtin")
 
 from backtest_metrics import (
     DEFAULT_ROUND_TRIP_COST,
@@ -399,6 +402,8 @@ def run_backtest(
     baseline_year_acc: dict[int, dict[str, list[float]]] = {h: {} for h in HORIZONS}
 
     done = 0
+    skipped_stocks = 0
+    signal_errors: dict[str, int] = {}
 
     def _process_one(c):
         df = _load_code(c)
@@ -407,8 +412,9 @@ def run_backtest(
         try:
             inds = _indicators(df)
             inds["_dates"] = df["date"].astype(str).values
-        except Exception:
-            return None
+        except Exception as e:
+            log.warning("指标计算失败 %s: %s: %s", c, type(e).__name__, e)
+            return "error"
         return inds
 
     for c in codes:
@@ -418,6 +424,9 @@ def run_backtest(
             print(f"  {done}/{len(codes)}  耗时 {time.time()-t0:.0f}s", flush=True)
         if inds is None:
             continue
+        if inds == "error":
+            skipped_stocks += 1
+            continue
         closes = inds["close"].values
         dates = inds["_dates"]
         n = len(closes)
@@ -426,7 +435,9 @@ def run_backtest(
             params = DEFAULT_STRATEGY_PARAMS.get(sid, {})
             try:
                 sig = fn(inds, params)
-            except Exception:
+            except Exception as e:
+                signal_errors[sid] = signal_errors.get(sid, 0) + 1
+                log.warning("策略信号计算失败 %s/%s: %s: %s", c, sid, type(e).__name__, e)
                 continue
             sig_arr = sig.values
             raw_indices = [i for i in range(WARMUP, n) if sig_arr[i]]
@@ -453,8 +464,11 @@ def run_backtest(
         # 释放 inds 引用
         del inds
 
-    print(f"回测完成,耗时 {time.time()-t0:.0f}s")
-    return _aggregate(
+    print(
+        f"回测完成,耗时 {time.time()-t0:.0f}s"
+        f" (异常跳过股票 {skipped_stocks} 只, 信号异常 {sum(signal_errors.values())} 次)"
+    )
+    report = _aggregate(
         sig_rets,
         sig_count,
         baseline_acc,
@@ -463,6 +477,9 @@ def run_backtest(
         sig_dated_rets=sig_dated_rets,
         baseline_year_acc=baseline_year_acc,
     )
+    report["skipped_stocks"] = skipped_stocks
+    report["signal_errors"] = signal_errors
+    return report
 
 
 def _aggregate(
@@ -557,7 +574,12 @@ def write_report(report: dict) -> None:
     lines.append("# 内置策略批量回测报告\n")
     lines.append(f"持有期：{horizons} 天（信号日收盘买入,持有 N 天收盘卖出）\n")
     lines.append("基准：同股随机入场平均前向收益\n")
-    lines.append(f"策略数：{len(report['strategies'])}\n\n")
+    lines.append(f"策略数：{len(report['strategies'])}\n")
+    skipped = int(report.get("skipped_stocks", 0))
+    sig_errs = sum((report.get("signal_errors") or {}).values())
+    if skipped or sig_errs:
+        lines.append(f"异常跳过：股票 {skipped} 只，策略信号异常 {sig_errs} 次\n")
+    lines.append("\n")
     lines.extend(format_assumptions_md(cost=cost, dedup=dedup))
 
     # 基准

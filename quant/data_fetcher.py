@@ -13,6 +13,7 @@ import logging
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -76,8 +77,8 @@ def _ensure_daily_table():
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA busy_timeout=10000")
-        except Exception:
-            pass
+        except sqlite3.Error as e:
+            log.warning("设置 SQLite WAL 参数失败: %s", e)
         conn.commit()
         conn.close()
         _daily_table_inited = True
@@ -121,7 +122,8 @@ def fetch_qfq_tencent(code, datalen=320):
     try:
         resp = _http_client.get(url)
         raw = resp.json()
-    except Exception:
+    except (httpx.HTTPError, ValueError, KeyError) as e:
+        log.warning("腾讯前复权日K获取失败 %s, 尝试新浪 fallback: %s", code, e)
         return _fetch_kline_sina(code, datalen)
     node = raw.get("data", {}).get(symbol, {})
     has_qfq = bool(node.get("qfqday"))
@@ -168,7 +170,8 @@ def _fetch_kline_sina(code, datalen=320):
             return pd.DataFrame()
         json_str = text[start + 2 : text.rfind(")")]
         items = json.loads(json_str)
-    except Exception:
+    except (httpx.HTTPError, ValueError, json.JSONDecodeError) as e:
+        log.warning("新浪日K fallback 失败 %s: %s", code, e)
         return pd.DataFrame()
     rows = []
     for item in items:
@@ -303,7 +306,8 @@ def fetch_realtime(codes):
     try:
         resp = urllib.request.urlopen(req, timeout=10)
         data = resp.read().decode("gbk")
-    except Exception:
+    except (urllib.error.URLError, OSError, UnicodeDecodeError) as e:
+        log.warning("新浪实时行情获取失败 %s: %s", codes[:3], e)
         return []
     results = []
     lines = data.strip().split("\n")
