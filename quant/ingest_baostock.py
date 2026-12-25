@@ -160,6 +160,52 @@ def save_trade_calendar(rows: list[dict], db_path: Path | None = None) -> int:
         conn.close()
 
 
+def save_daily_qfq(code6: str, raw_rows: list[dict], db_path: Path | None = None) -> int:
+    """用 BaoStock 前复权日K线整股替换 daily 表对应股票，并写入 daily_meta(baostock/qfq)。"""
+    from datetime import datetime
+
+    db = Path(db_path) if db_path else CACHE_DB
+    payload = []
+    for r in raw_rows:
+        d = (r.get("date") or "").replace("-", "").strip()
+        if len(d) != 8:
+            continue
+        try:
+            op = float(r["open"])
+            hi = float(r["high"])
+            lo = float(r["low"])
+            cl = float(r["close"])
+            vol = float(r["volume"]) if r.get("volume") not in (None, "") else 0.0
+        except (KeyError, TypeError, ValueError):
+            continue
+        payload.append((code6, d, op, cl, hi, lo, vol))
+    if not payload:
+        return 0
+
+    conn = sqlite3.connect(str(db), timeout=15)
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS daily_meta (
+                code TEXT PRIMARY KEY,
+                source TEXT,
+                adjust TEXT,
+                updated_at TEXT
+            )""")
+        conn.execute("DELETE FROM daily WHERE code = ?", (code6,))
+        conn.executemany(
+            "INSERT OR REPLACE INTO daily(code,date,open,close,high,low,volume) VALUES(?,?,?,?,?,?,?)",
+            payload,
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO daily_meta(code,source,adjust,updated_at) VALUES(?,?,?,?)",
+            (code6, "baostock", "qfq", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        conn.commit()
+        return len(payload)
+    finally:
+        conn.close()
+
+
 def _import_baostock():
     try:
         import baostock as bs  # type: ignore[import-not-found]
@@ -180,7 +226,8 @@ def main() -> None:
     ap.add_argument("--basic", action="store_true", help="导入股票基础信息（含上市/退市日）")
     ap.add_argument("--calendar", action="store_true", help="导入交易日历")
     ap.add_argument("--state", action="store_true", help="导入 daily_state（成交额/换手/ST/停牌/涨跌停）")
-    ap.add_argument("--codes", default="", help="逗号分隔的 6 位代码（--state 时使用）")
+    ap.add_argument("--sync-kline", action="store_true", help="整股同步 BaoStock 前复权日K到 daily + daily_meta + daily_state")
+    ap.add_argument("--codes", default="", help="逗号分隔的 6 位代码（--state / --sync-kline 时使用）")
     ap.add_argument("--start", default="2020-01-01", help="起始日期 YYYY-MM-DD")
     ap.add_argument("--end", default="", help="结束日期 YYYY-MM-DD（默认今日）")
     args = ap.parse_args()
@@ -210,6 +257,21 @@ def main() -> None:
                 norm = [n for r in _rs_to_dicts(rs) if (n := normalize_daily_state_row(r))]
                 total += upsert_daily_state(norm)
             print(f"已导入 daily_state: {total} 条（{len(codes)} 只股票）")
+        if args.sync_kline:
+            codes = [c.strip() for c in args.codes.split(",") if c.strip()]
+            total_k = 0
+            total_s = 0
+            fields = "date,code,open,high,low,close,volume,preclose,amount,turn,tradestatus,isST"
+            for c in codes:
+                rs = bs.query_history_k_data_plus(
+                    _to_bs_code(c), fields, start_date=args.start, end_date=args.end or None,
+                    frequency="d", adjustflag="2",
+                )
+                raw = _rs_to_dicts(rs)
+                total_k += save_daily_qfq(c, raw)
+                norm = [n for r in raw if (n := normalize_daily_state_row(r))]
+                total_s += upsert_daily_state(norm)
+            print(f"已同步前复权日K: {total_k} 条, daily_state: {total_s} 条（{len(codes)} 只股票）")
     finally:
         bs.logout()
 
