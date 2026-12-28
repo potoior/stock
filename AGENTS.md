@@ -6,7 +6,7 @@
 
 A 股量化分析系统,集成飞书群聊 Bot(Function Calling ReAct Agent),覆盖:
 - 数据获取(腾讯/新浪接口,日 K 线 + 实时价)
-- 45 内置策略信号引擎(MACD/KDJ/BOLL/RSI/玉姐 10 条规则 + 操练大全12/14/15/16/17/20章 + 漫画书量能/实战战法等)
+- 56 内置策略信号引擎(MACD/KDJ/BOLL/RSI/玉姐 10 条规则 + 操练大全12/14/15/16/17/20章 + 漫画书量能/实战战法 + 经典 K 线形态/背离/缺口等)
 - 玉姐精选全市场扫描(多因子评分排行)
 - 回测 + 参数网格寻优
 - **飞书 Bot Agent(38 个工具,跨轮记忆,自选股,群共享自选股,财务数据,板块分析,历史复盘,策略选股,个股新闻,龙虎榜,北向资金,主力资金流,板块反查,指数行情,板块资金流,市场情绪,多策略组合回测,条件选股)
@@ -152,7 +152,7 @@ systemctl --user list-timers daily-afterclose.timer news-monitor.timer
 - **结构化审计日志**: `quant/logs/feishu_bot_audit.jsonl`(JSONL,每行一次工具调用,含 ts/session_id/step/tool/args/result_size/duration_ms/error;10MB 轮转保留 3 份)
 
 ### 数据缓存
-- `stock_cache.db`: 日 K 线(`daily` 表,~440 万行 405MB,正常)+ 玉姐精选 + AI 缓存 + 股票名(17 行)+ 财务数据
+- `stock_cache.db`: 日 K 线(`daily` 表,视环境全量/子集不同,当前本地快照 ~113 万行 ~133MB,含 `daily_meta` 口径记录)+ 玉姐精选 + AI 缓存 + 股票名 + 财务数据 + `stock_basic`/`trade_calendar`/`daily_state`
 - `agent_history.db`: 对话历史
 - `agent_watchlist.db`: 自选股(按 session_id 隔离)
 - 所有 `*.db` 在 `.gitignore` 中
@@ -203,7 +203,8 @@ systemctl --user list-timers daily-afterclose.timer news-monitor.timer
 
 ## 已知问题
 
-- `daily` 表 405MB(440 万行日 K 线): 设计如此,后续可加分区/归档
+- `daily` 表体积随全市场历史深度增长(全量可达数百 MB): 设计如此,后续可评估分区/Parquet 归档
+- `QUANT_API_TOKEN`: 可选环境变量，设置后对 `api.py` 的 `/api/*` 写操作接口启用 `Bearer` / `X-API-Token` 鉴权
 - lark-oapi ws 偶发 ping timeout: 已启用 auto_reconnect=True
 
 ## 不要做

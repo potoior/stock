@@ -89,3 +89,17 @@ def test_format_assumptions_md():
     text_raw = "\n".join(lines_raw)
     assert "0.30%" in text_raw
     assert "未开启信号去重叠" in text_raw
+
+
+def test_compute_portfolio_drawdown():
+    # 同日等权平均后：day1=+0.10, day2=-0.05, day3=+0.02（扣费 0）
+    records = [
+        ("20240101", 0.20),
+        ("20240101", 0.00),
+        ("20240102", -0.10),
+        ("20240102", 0.00),
+        ("20240103", 0.02),
+    ]
+    dd = bm.compute_portfolio_drawdown(records, cost=0.0)
+    assert dd == pytest.approx(-0.05)
+    assert bm.compute_portfolio_drawdown([]) == 0.0

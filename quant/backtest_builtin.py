@@ -25,8 +25,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-log = logging.getLogger("quant.backtest_builtin")
-
 from backtest_metrics import (
     DEFAULT_ROUND_TRIP_COST,
     compute_return_stats,
@@ -48,6 +46,8 @@ from strategy_indicators import (
     compute_sar,
     compute_tower,
 )
+
+log = logging.getLogger("quant.backtest_builtin")
 
 HOME = Path(__file__).parent
 REPORT_MD = HOME / "builtin_backtest_report.md"

@@ -1,11 +1,13 @@
+import hmac
+import os
 import time
 import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 import strategy_engine as se
@@ -14,6 +16,27 @@ from data_fetcher import fetch_realtime
 app = FastAPI(title="A股量化监控系统")
 WEB_DIR = Path(__file__).parent / "web"
 DB_PATH = Path(__file__).parent / "stock_cache.db"
+
+_WRITE_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
+
+
+def _extract_api_token(headers) -> str:
+    """从 Authorization: Bearer <token> 或 X-API-Token 提取鉴权令牌。"""
+    auth = (headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return (headers.get("x-api-token") or "").strip()
+
+
+@app.middleware("http")
+async def api_token_auth(request: Request, call_next):
+    """可选鉴权：设置 QUANT_API_TOKEN 后保护所有 /api/* 写操作与任务触发接口。"""
+    expected = os.environ.get("QUANT_API_TOKEN", "").strip()
+    if expected and request.method in _WRITE_METHODS and request.url.path.startswith("/api/"):
+        provided = _extract_api_token(request.headers)
+        if not provided or not hmac.compare_digest(provided, expected):
+            return JSONResponse({"error": "未授权：缺少或无效的 API Token"}, status_code=401)
+    return await call_next(request)
 
 app.mount("/lib", StaticFiles(directory=str(WEB_DIR / "lib")), name="lib")
 app.mount("/js", StaticFiles(directory=str(WEB_DIR / "js")), name="js")

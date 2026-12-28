@@ -79,3 +79,14 @@ def test_normalize_daily_state_limits_and_st(tmp_path):
     assert ms.upsert_daily_state([st_row, cyb_row], db_path=db) == 2
     loaded = ms.get_daily_state("300750", "20240102", db_path=db)
     assert loaded is not None and loaded["is_suspended"] == 1
+
+
+def test_check_bs_error_blacklist_aborts():
+    import pytest
+
+    class FakeRs:
+        error_code = "10001011"
+        error_msg = "黑名单用户，请与管理员联系"
+
+    with pytest.raises(ib.BaoStockAbortedError):
+        ib._check_bs_error(FakeRs(), "000672")

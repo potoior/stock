@@ -117,6 +117,7 @@ def analyze_frames(
             "count": cnt,
             "trigger_rate": trigger_rate,
             "rank_ic": _spearman_corr(mask.astype(float), fwd),
+            **({"deprecated_of": "macd_green"} if col == "mos_green" else {}),
             **stats,
         }
 

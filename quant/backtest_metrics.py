@@ -61,6 +61,22 @@ def _max_drawdown_from_returns(rets: np.ndarray) -> float:
     return float(drawdowns.min()) if len(drawdowns) else 0.0
 
 
+def compute_portfolio_drawdown(
+    records: Iterable[tuple[str, float]],
+    cost: float = DEFAULT_ROUND_TRIP_COST,
+) -> float:
+    """按信号日等权合并收益计算组合级序列最大回撤（避免跨股重叠事件直接连乘失真）。"""
+    grouped: dict[str, list[float]] = defaultdict(list)
+    for date_str, ret in records:
+        if not date_str or ret is None or not math.isfinite(float(ret)):
+            continue
+        grouped[str(date_str)].append(float(ret) - float(cost))
+    if not grouped:
+        return 0.0
+    daily_rets = np.array([float(np.mean(grouped[d])) for d in sorted(grouped.keys())], dtype=float)
+    return _max_drawdown_from_returns(daily_rets)
+
+
 def compute_return_stats(
     rets: Sequence[float] | np.ndarray,
     baseline_mean: float = 0.0,

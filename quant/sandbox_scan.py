@@ -28,6 +28,20 @@ FORBIDDEN_NAMES = frozenset({
     "getattr", "setattr", "delattr", "globals", "locals", "vars", "dir",
     "breakpoint", "help", "memoryview", "object", "type",
 })
+FORBIDDEN_ATTRS = frozenset({
+    # pandas / numpy 文件与网络 I/O
+    "read_csv", "read_table", "read_fwf", "read_excel", "read_json",
+    "read_pickle", "read_sql", "read_sql_query", "read_sql_table",
+    "read_parquet", "read_feather", "read_hdf", "read_html", "read_xml",
+    "read_clipboard", "read_gbq", "read_stata", "read_sas", "read_spss", "read_orc",
+    "to_csv", "to_excel", "to_json", "to_pickle", "to_sql",
+    "to_parquet", "to_feather", "to_hdf", "to_html", "to_xml",
+    "to_clipboard", "to_gbq", "to_stata", "to_orc",
+    "load", "loadtxt", "genfromtxt", "fromfile", "tofile",
+    "save", "savez", "savez_compressed", "savetxt", "memmap",
+    # 危险子模块 / 表达式执行
+    "ctypeslib", "distutils", "f2py", "testing", "eval", "exec", "query",
+})
 SAFE_BUILTINS = {
     "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict,
     "enumerate": enumerate, "float": float, "int": int, "isinstance": isinstance,
@@ -147,9 +161,14 @@ def _check_code_safety(code: str) -> tuple[bool, str]:
             root = mod.split(".")[0]
             if node.level != 0 or root not in ALLOWED_IMPORTS:
                 return False, f"禁止从模块导入: {mod or '.'}"
+            for alias in node.names:
+                if alias.name in FORBIDDEN_ATTRS or alias.name in FORBIDDEN_NAMES:
+                    return False, f"禁止导入危险符号: {alias.name}"
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("_"):
                 return False, f"禁止访问私有/魔术属性: {node.attr}"
+            if node.attr in FORBIDDEN_ATTRS:
+                return False, f"禁止调用 I/O 或危险属性: {node.attr}"
         elif isinstance(node, ast.Name):
             if node.id in FORBIDDEN_NAMES:
                 return False, f"禁止使用危险标识: {node.id}"
@@ -198,12 +217,27 @@ def run_strategy(code: str, df) -> bool:
         return False
 
 
-def _validate_code(code: str, samples: dict) -> tuple[bool, str]:
-    """样本验证:先做 AST 安全检查,再用 3 只真实股票试跑。返回 (通过, 错误信息)。"""
+def _validate_code(code: str, samples: dict, timeout_sec: int = 10) -> tuple[bool, str]:
+    """样本验证:先做 AST 安全检查,再用 3 只真实股票试跑(带超时保护)。返回 (通过, 错误信息)。"""
+    import signal
+
     safe, err = _check_code_safety(code)
     if not safe:
         return False, f"安全检查未通过: {err}"
+
+    use_alarm = hasattr(signal, "SIGALRM")
+    prev_handler = None
+
+    def _timeout(_sig, _frm):
+        raise TimeoutError(f"策略验证超时 (>{timeout_sec}s)")
+
     try:
+        if use_alarm:
+            try:
+                prev_handler = signal.signal(signal.SIGALRM, _timeout)
+                signal.alarm(timeout_sec)
+            except ValueError:
+                use_alarm = False
         ns = _build_namespace()
         exec(code, ns)  # noqa: S102 - 已通过 AST 白名单与受限 builtins 校验
         if not callable(ns.get("strategy")):
@@ -220,6 +254,11 @@ def _validate_code(code: str, samples: dict) -> tuple[bool, str]:
         return False, f"语法错误: {e}"
     except Exception as e:
         return False, f"{type(e).__name__}: {e}"
+    finally:
+        if use_alarm:
+            signal.alarm(0)
+            if prev_handler is not None:
+                signal.signal(signal.SIGALRM, prev_handler)
 
 
 def _sandbox_scan_worker(q, code: str, grouped: dict, min_amount_yi: float) -> None:

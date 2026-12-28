@@ -33,6 +33,21 @@ _daily_table_lock = threading.Lock()
 
 # 线程局部 sqlite 连接复用（避免 1700+ 次 connect/close 开销）
 _tl = threading.local()
+_tl_conns: list[sqlite3.Connection] = []
+_tl_conns_lock = threading.Lock()
+
+
+def _close_thread_conns():
+    with _tl_conns_lock:
+        for conn in _tl_conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        _tl_conns.clear()
+
+
+atexit.register(_close_thread_conns)
 
 
 def _get_db_conn() -> sqlite3.Connection:
@@ -43,6 +58,8 @@ def _get_db_conn() -> sqlite3.Connection:
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=10000")
         _tl.conn = conn
+        with _tl_conns_lock:
+            _tl_conns.append(conn)
     return conn
 
 
@@ -225,8 +242,8 @@ def get_daily_data(code: str, days: int = 320) -> pd.DataFrame:
                     code, old_source, old_adjust, new_source, new_adjust,
                 )
             else:
-                # 复权口径或数据源发生切换时, 先清旧数据再写新序列, 避免断层
-                if len(df) > 0 and old_adjust and old_adjust != new_adjust:
+                # 复权口径缺失(旧遗留数据)或发生切换时, 先清旧数据再写新序列, 避免断层混写
+                if len(df) > 0 and (old_adjust is None or old_adjust != new_adjust):
                     conn.execute("DELETE FROM daily WHERE code=?", (code,))
                 conn.executemany(
                     "INSERT OR REPLACE INTO daily(code,date,open,close,high,low,volume) VALUES(?,?,?,?,?,?,?)",
@@ -310,30 +327,50 @@ def fetch_realtime(codes):
         log.warning("新浪实时行情获取失败 %s: %s", codes[:3], e)
         return []
     results = []
-    lines = data.strip().split("\n")
+    # 按 symbol 建立映射，避免新浪响应顺序异常或空行导致错位
+    line_map: dict[str, str] = {}
+    for line in data.strip().split("\n"):
+        if "hq_str_" in line and "=" in line:
+            prefix = line.split("=", 1)[0]
+            sym = prefix.split("hq_str_", 1)[1].strip()
+            line_map[sym] = line
     for i, code in enumerate(codes):
-        if i >= len(lines):
+        sym = symbols[i]
+        line = line_map.get(sym)
+        if not line or '"' not in line:
             continue
-        line = lines[i]
-        if f"hq_str_{symbols[i]}" not in line:
-            continue
-        parts = line.split('"')[1].split(",") if '"' in line else []
+        parts = line.split('"')[1].split(",")
         if len(parts) < 30:
             continue
-        change = float(parts[3]) - float(parts[2])
-        pct = change / float(parts[2]) * 100 if float(parts[2]) else 0
+        try:
+            op = float(parts[1])
+            yclose = float(parts[2])
+            price = float(parts[3])
+            high = float(parts[4])
+            low = float(parts[5])
+            vol = int(float(parts[8])) if parts[8] else 0
+        except (ValueError, TypeError):
+            log.warning("新浪实时行情字段解析失败 %s", code)
+            continue
+        # 停牌或无成交时 price==0，避免算出 -100% 假跌幅
+        if price > 0 and yclose > 0:
+            change = price - yclose
+            pct = change / yclose * 100
+        else:
+            change = 0.0
+            pct = 0.0
         results.append(
             {
                 "code": code,
                 "name": parts[0],
-                "price": float(parts[3]),
+                "price": price,
                 "change": round(change, 2),
                 "pct": round(pct, 2),
-                "high": float(parts[4]),
-                "low": float(parts[5]),
-                "open": float(parts[1]),
-                "yclose": float(parts[2]),
-                "volume": int(parts[8]) if parts[8] else 0,
+                "high": high,
+                "low": low,
+                "open": op,
+                "yclose": yclose,
+                "volume": vol,
             }
         )
     return results

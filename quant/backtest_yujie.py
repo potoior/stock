@@ -67,18 +67,36 @@ def _history_len(code: str) -> int:
 
 def _refetch_one(code: str, datalen: int, write_conn: sqlite3.Connection,
                   write_lock: threading.Lock) -> int:
-    """拉取深历史并写入缓存，返回新增/覆盖行数。失败返回 0。"""
+    """拉取深历史并写入缓存，遵守 daily_meta 复权防混写规则，返回写入行数。失败返回 0。"""
+    from datetime import datetime
+
     try:
         df = fetch_qfq_tencent(code, datalen=datalen)
     except Exception:
         df = pd.DataFrame()
     if df is None or len(df) == 0:
         return 0
+    new_source = df.attrs.get("source", "unknown")
+    new_adjust = df.attrs.get("adjust", "unknown")
     rows = df[["code", "date", "open", "close", "high", "low", "volume"]].values.tolist()
     with write_lock:
+        meta = write_conn.execute(
+            "SELECT source, adjust FROM daily_meta WHERE code=?", (code,)
+        ).fetchone()
+        old_adjust = meta[1] if meta else None
+        # 已有 qfq 缓存时拒绝用不复权 fallback 混写污染
+        if old_adjust == "qfq" and new_adjust != "qfq":
+            return 0
+        # 复权口径缺失或切换时整股替换，避免新旧口径混写断层
+        if old_adjust is None or old_adjust != new_adjust:
+            write_conn.execute("DELETE FROM daily WHERE code=?", (code,))
         write_conn.executemany(
             "INSERT OR REPLACE INTO daily(code,date,open,close,high,low,volume) VALUES(?,?,?,?,?,?,?)",
             rows,
+        )
+        write_conn.execute(
+            "INSERT OR REPLACE INTO daily_meta(code,source,adjust,updated_at) VALUES(?,?,?,?)",
+            (code, new_source, new_adjust, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         )
         write_conn.commit()
     return len(rows)
@@ -230,7 +248,8 @@ def score_series(code: str, params: dict) -> pd.DataFrame | None:
     green = (bar < 0) & (bar > bar.shift(1))
     # --- 4. MOS 底背离 ---
     mos_bottom = pd.Series(bottom, index=df.index)
-    # --- 5. MOS 绿柱缩短（死叉段内：与 yujie_scan.score_stock 口径对齐，加 diff < dea 区分 macd_green）---
+    # --- 5. MOS 绿柱缩短（已弃用：bar = 2*(diff-dea) 导致 bar<0 恒等价于 diff<dea，
+    # 数学上与 macd_green r=+1.0000；默认权重为 0，仅保留兼容列供诊断报告核验）---
     mos_green = pd.Series(has_death, index=df.index) & (bar < 0) & (bar > bar.shift(1)) & (diff < dea)
     # --- 6. 突破 + 金叉 ---
     period = int(params["breakout"]["period"])

@@ -76,5 +76,12 @@ def test_update_section(cfg_path):
 
 def test_no_tmp_left_behind(cfg_path):
     config_store.save_config({"a": 1})
-    tmp = cfg_path.parent / (cfg_path.name + ".tmp")
-    assert not tmp.exists()
+    assert list(cfg_path.parent.glob("*.tmp")) == []
+
+
+def test_load_config_returns_isolated_copy(cfg_path):
+    """修改 load_config() 返回的 dict 不应污染进程内缓存。"""
+    config_store.save_config({"nested": {"x": 1}})
+    cfg = config_store.load_config()
+    cfg["nested"]["x"] = 999
+    assert config_store.load_config()["nested"]["x"] == 1

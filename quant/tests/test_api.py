@@ -36,3 +36,22 @@ def test_watchlist(api_up):
 def test_root_ok():
     with urllib.request.urlopen(f"{BASE}/", timeout=10) as r:
         assert r.status == 200
+
+
+def test_api_token_auth_middleware(monkeypatch):
+    """离线验证 QUANT_API_TOKEN 中间件保护写操作接口。"""
+    from fastapi.testclient import TestClient
+
+    import api
+
+    client = TestClient(api.app)
+    monkeypatch.setenv("QUANT_API_TOKEN", "secret-123")
+
+    # 读接口仍可访问
+    assert client.get("/health").status_code == 200
+    # 无 token / 错误 token 拒绝写操作
+    assert client.post("/api/agent/stop").status_code == 401
+    assert client.post("/api/agent/stop", headers={"X-API-Token": "wrong"}).status_code == 401
+    # 提取逻辑同时支持 Bearer 和 X-API-Token
+    assert api._extract_api_token({"authorization": "Bearer secret-123"}) == "secret-123"
+    assert api._extract_api_token({"x-api-token": "secret-123"}) == "secret-123"

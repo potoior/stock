@@ -34,3 +34,4 @@ quant/scan_custom_cache.json
 .DS_Store
 *.pdf
 yujie_scan.log
+backfill_baostock.log

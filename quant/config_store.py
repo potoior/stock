@@ -16,8 +16,10 @@
 落盘,不要改了缓存不保存。测试统一 monkeypatch 本模块的 CONFIG_PATH。
 """
 
+import copy
 import json
 import os
+import tempfile
 import threading
 from pathlib import Path
 
@@ -52,15 +54,15 @@ def load_config() -> dict:
             # mtime + size 双保险:部分文件系统 mtime 粒度粗,连续写可能同时间戳
             key = (str(path), st.st_mtime_ns, st.st_size)
             if _cache["key"] == key and _cache["data"] is not None:
-                return _cache["data"]
+                return copy.deepcopy(_cache["data"])
         except OSError:
             pass
         if path.exists():
             data = _read_all(path)
             if data is not None:
                 _cache["key"] = key
-                _cache["data"] = data
-                return data
+                _cache["data"] = copy.deepcopy(data)
+                return copy.deepcopy(data)
         # 缺失或损坏:用 example 初始化(保持原 strategy_engine 行为)
         example = ENGINE_HOME / "config.example.json"
         if example.exists():
@@ -75,18 +77,29 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    """全量写回(原子写:先写 tmp 再 os.replace)。"""
+    """全量写回(原子写:先写唯一临时文件再 os.replace)。"""
     with _lock:
         path = CONFIG_PATH
-        tmp = path.parent / (path.name + ".tmp")
-        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(cfg, ensure_ascii=False, indent=2))
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         try:
             st = path.stat()
             _cache["key"] = (str(path), st.st_mtime_ns, st.st_size)
         except OSError:
             pass
-        _cache["data"] = cfg
+        _cache["data"] = copy.deepcopy(cfg)
 
 
 def get_section(key: str) -> dict:

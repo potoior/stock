@@ -214,7 +214,24 @@ def _import_baostock():
     return bs
 
 
+BLACKLIST_CODES = frozenset({"10001011"})
+
+
+class BaoStockAbortedError(RuntimeError):
+    """遇到黑名单/持续限流等不可恢复错误时早停。"""
+
+
+def _check_bs_error(rs, context: str = "") -> None:
+    code = str(getattr(rs, "error_code", "0") or "0")
+    msg = str(getattr(rs, "error_msg", "") or "")
+    if code in BLACKLIST_CODES or "黑名单" in msg:
+        raise BaoStockAbortedError(f"BaoStock 触发黑名单 ({code}: {msg}) {context}".strip())
+    if code != "0":
+        raise RuntimeError(f"BaoStock 查询失败 ({code}: {msg}) {context}".strip())
+
+
 def _rs_to_dicts(rs) -> list[dict]:
+    _check_bs_error(rs)
     rows: list[dict] = []
     while rs.error_code == "0" and rs.next():
         rows.append(dict(zip(rs.fields, rs.get_row_data(), strict=False)))
@@ -230,12 +247,12 @@ def main() -> None:
     ap.add_argument("--codes", default="", help="逗号分隔的 6 位代码（--state / --sync-kline 时使用）")
     ap.add_argument("--start", default="2020-01-01", help="起始日期 YYYY-MM-DD")
     ap.add_argument("--end", default="", help="结束日期 YYYY-MM-DD（默认今日）")
+    ap.add_argument("--max-consecutive-fails", type=int, default=5, help="连续失败多少只后早停")
     args = ap.parse_args()
 
     bs = _import_baostock()
     lg = bs.login()
-    if lg.error_code != "0":
-        raise RuntimeError(f"BaoStock 登录失败: {lg.error_msg}")
+    _check_bs_error(lg, "login")
     try:
         if args.basic:
             rs = bs.query_stock_basic()
@@ -248,30 +265,73 @@ def main() -> None:
         if args.state:
             codes = [c.strip() for c in args.codes.split(",") if c.strip()]
             total = 0
+            ok_cnt = 0
+            fail_cnt = 0
+            consec_fail = 0
+            aborted = False
             fields = "date,code,preclose,amount,turn,tradestatus,isST"
             for c in codes:
-                rs = bs.query_history_k_data_plus(
-                    _to_bs_code(c), fields, start_date=args.start, end_date=args.end or None,
-                    frequency="d", adjustflag="3",
-                )
-                norm = [n for r in _rs_to_dicts(rs) if (n := normalize_daily_state_row(r))]
-                total += upsert_daily_state(norm)
-            print(f"已导入 daily_state: {total} 条（{len(codes)} 只股票）")
+                try:
+                    rs = bs.query_history_k_data_plus(
+                        _to_bs_code(c), fields, start_date=args.start, end_date=args.end or None,
+                        frequency="d", adjustflag="3",
+                    )
+                    norm = [n for r in _rs_to_dicts(rs) if (n := normalize_daily_state_row(r))]
+                    total += upsert_daily_state(norm)
+                    ok_cnt += 1
+                    consec_fail = 0
+                except BaoStockAbortedError as e:
+                    fail_cnt += 1
+                    aborted = True
+                    print(f"ABORT {c}: {e}")
+                    break
+                except Exception as e:
+                    fail_cnt += 1
+                    consec_fail += 1
+                    print(f"FAIL {c}: {e}")
+                    if consec_fail >= args.max_consecutive_fails:
+                        aborted = True
+                        print(f"ABORT: 连续失败 {consec_fail} 次，早停")
+                        break
+            print(f"已导入 daily_state: {total} 条（ok={ok_cnt}, fail={fail_cnt}, aborted={aborted}）")
         if args.sync_kline:
             codes = [c.strip() for c in args.codes.split(",") if c.strip()]
             total_k = 0
             total_s = 0
+            ok_cnt = 0
+            fail_cnt = 0
+            consec_fail = 0
+            aborted = False
             fields = "date,code,open,high,low,close,volume,preclose,amount,turn,tradestatus,isST"
             for c in codes:
-                rs = bs.query_history_k_data_plus(
-                    _to_bs_code(c), fields, start_date=args.start, end_date=args.end or None,
-                    frequency="d", adjustflag="2",
-                )
-                raw = _rs_to_dicts(rs)
-                total_k += save_daily_qfq(c, raw)
-                norm = [n for r in raw if (n := normalize_daily_state_row(r))]
-                total_s += upsert_daily_state(norm)
-            print(f"已同步前复权日K: {total_k} 条, daily_state: {total_s} 条（{len(codes)} 只股票）")
+                try:
+                    rs = bs.query_history_k_data_plus(
+                        _to_bs_code(c), fields, start_date=args.start, end_date=args.end or None,
+                        frequency="d", adjustflag="2",
+                    )
+                    raw = _rs_to_dicts(rs)
+                    total_k += save_daily_qfq(c, raw)
+                    norm = [n for r in raw if (n := normalize_daily_state_row(r))]
+                    total_s += upsert_daily_state(norm)
+                    ok_cnt += 1
+                    consec_fail = 0
+                except BaoStockAbortedError as e:
+                    fail_cnt += 1
+                    aborted = True
+                    print(f"ABORT {c}: {e}")
+                    break
+                except Exception as e:
+                    fail_cnt += 1
+                    consec_fail += 1
+                    print(f"FAIL {c}: {e}")
+                    if consec_fail >= args.max_consecutive_fails:
+                        aborted = True
+                        print(f"ABORT: 连续失败 {consec_fail} 次，早停")
+                        break
+            print(
+                f"已同步前复权日K: {total_k} 条, daily_state: {total_s} 条"
+                f"（ok={ok_cnt}, fail={fail_cnt}, aborted={aborted}）"
+            )
     finally:
         bs.logout()
 

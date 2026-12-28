@@ -83,3 +83,45 @@ def test_upgrade_from_unadjusted_to_qfq_replaces_cleanly(monkeypatch, tmp_path):
     src, adj = conn.execute("SELECT source, adjust FROM daily_meta WHERE code='000001'").fetchone()
     conn.close()
     assert (src, adj) == ("tencent", "qfq")
+
+
+def test_legacy_cache_without_meta_replaced_cleanly(monkeypatch, tmp_path):
+    """无 daily_meta 的历史遗留缓存，在写入 qfq 新序列时应整股替换防混写。"""
+    db = _reset_fetcher_db(monkeypatch, tmp_path)
+    fetcher._ensure_daily_table()
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "INSERT INTO daily(code,date,open,close,high,low,volume) VALUES(?,?,?,?,?,?,?)",
+        ("600000", "20240101", 99.0, 99.0, 99.0, 99.0, 100.0),
+    )
+    conn.commit()
+    conn.close()
+
+    qfq_df = _make_kline("600000", ["20240102", "20240103"], 10.0, "tencent", "qfq")
+    monkeypatch.setattr(fetcher, "fetch_qfq_tencent", lambda code, datalen=320: qfq_df)
+    res = fetcher.get_daily_data("600000", days=10)
+    assert len(res) == 2
+    assert (res["close"] == 10.0).all()
+
+
+def test_fetch_realtime_handles_order_and_suspended(monkeypatch):
+    """fetch_realtime 应按 symbol 匹配行顺序，且停牌 price=0 不算 -100%。"""
+    import io
+
+    fields_suspended = ",".join(["停牌股", "0", "10.00", "0", "0", "0", "0", "0", "0"] + ["0"] * 25)
+    fields_normal = ",".join(["平安银行", "10.0", "10.0", "10.5", "10.6", "9.9", "0", "0", "1000"] + ["0"] * 25)
+    # 故意倒序返回
+    payload = (
+        f'var hq_str_sz000001="{fields_normal}";\n'
+        f'var hq_str_sh600000="{fields_suspended}";\n'
+    ).encode("gbk")
+
+    class FakeResp(io.BytesIO):
+        pass
+
+    monkeypatch.setattr(fetcher.urllib.request, "urlopen", lambda req, timeout=10: FakeResp(payload))
+    res = fetcher.fetch_realtime(["600000", "000001"])
+    by_code = {r["code"]: r for r in res}
+    assert by_code["600000"]["pct"] == 0.0
+    assert by_code["600000"]["change"] == 0.0
+    assert by_code["000001"]["pct"] == 5.0

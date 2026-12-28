@@ -170,6 +170,10 @@ def test_validate_blocks_malicious_code():
         "def strategy(df):\n    return bool(open('secret.txt').read())",
         "def strategy(df):\n    return bool(().__class__.__mro__)",
         "def strategy(df):\n    return bool(__import__('os').listdir('.'))",
+        "import pandas as pd\ndef strategy(df):\n    pd.read_csv('http://example.com/x.csv')\n    return True",
+        "def strategy(df):\n    df.to_csv('/tmp/leak.csv')\n    return True",
+        "import numpy as np\ndef strategy(df):\n    np.load('/tmp/a.npy')\n    return True",
+        "from pandas import read_pickle\ndef strategy(df):\n    return True",
     ):
         ok, err = ss._validate_code(bad, samples)
         assert not ok, f"应当拦截危险代码: {bad}"
