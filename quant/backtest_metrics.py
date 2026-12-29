@@ -51,13 +51,13 @@ def _two_sided_p_value(t_stat: float) -> float:
 
 
 def _max_drawdown_from_returns(rets: np.ndarray) -> float:
-    """按给定收益序列复利估算最大回撤（返回 <= 0 的浮点数，如 -0.25 表示 -25%）。"""
+    """按给定收益序列复利估算最大回撤（对数净值防溢出，返回 <= 0 的浮点数）。"""
     if len(rets) == 0:
         return 0.0
-    # 防止单笔极端收益 <-100% 导致净值为负
-    equity = np.cumprod(np.maximum(1.0 + rets, 1e-6))
-    peaks = np.maximum.accumulate(np.concatenate(([1.0], equity)))[1:]
-    drawdowns = equity / peaks - 1.0
+    # 防止单笔极端收益 <-100% 导致 log 无定义，同时避免超长序列 cumprod 上溢为 inf
+    log_eq = np.cumsum(np.log(np.maximum(1.0 + rets, 1e-6)))
+    peaks = np.maximum.accumulate(log_eq)
+    drawdowns = np.expm1(log_eq - peaks)
     return float(drawdowns.min()) if len(drawdowns) else 0.0
 
 

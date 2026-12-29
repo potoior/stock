@@ -446,14 +446,19 @@ def run_backtest(
                 idxs = dedup_signal_indices(raw_indices, h) if dedup else raw_indices
                 for i in idxs:
                     j = i + h
-                    if j < n:
+                    if j < n and closes[i] > 0 and closes[j] > 0:
                         ret = float(closes[j] / closes[i] - 1)
-                        sig_rets[sid][h].append(ret)
-                        sig_dated_rets[sid][h].append((str(dates[i]), ret))
+                        if np.isfinite(ret):
+                            sig_rets[sid][h].append(ret)
+                            sig_dated_rets[sid][h].append((str(dates[i]), ret))
         # 基准:同股全日期(预热后)随机入场平均前向收益
         for h in HORIZONS:
             for i in range(WARMUP, n - h):
+                if closes[i] <= 0 or closes[i + h] <= 0:
+                    continue
                 r = float(closes[i + h] / closes[i] - 1)
+                if not np.isfinite(r):
+                    continue
                 baseline_acc[h][0] += r
                 baseline_acc[h][1] += 1
                 yr = str(dates[i])[:4]

@@ -1,0 +1,615 @@
+{
+  "db_path": "D:\\DeskTop\\stock\\quant\\stock_cache.db",
+  "latest_market_date": "20261228",
+  "stocks_checked": 2804,
+  "rows_checked": 4510339,
+  "affected_stocks": 33,
+  "issue_count": 188,
+  "counts_by_type": {
+    "invalid_price": 73,
+    "extreme_jump": 113,
+    "stale_data": 2
+  },
+  "samples": [
+    {
+      "code": "000408",
+      "date": "20200109",
+      "type": "invalid_price",
+      "detail": "O=-0.693 H=-0.613 L=-0.743 C=-0.643"
+    },
+    {
+      "code": "000408",
+      "date": "20200110",
+      "type": "invalid_price",
+      "detail": "O=-0.643 H=-0.603 L=-0.833 C=-0.793"
+    },
+    {
+      "code": "000408",
+      "date": "20200113",
+      "type": "invalid_price",
+      "detail": "O=-0.793 H=-0.753 L=-0.943 C=-0.773"
+    },
+    {
+      "code": "000408",
+      "date": "20200114",
+      "type": "invalid_price",
+      "detail": "O=-0.763 H=-0.033 L=-0.793 C=-0.033"
+    },
+    {
+      "code": "000408",
+      "date": "20200115",
+      "type": "invalid_price",
+      "detail": "O=-0.203 H=-0.173 L=-0.433 C=-0.403"
+    },
+    {
+      "code": "000408",
+      "date": "20200731",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +176.47% (0.02 -> 0.05)"
+    },
+    {
+      "code": "000408",
+      "date": "20200804",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -456.14% (0.06 -> -0.20)"
+    },
+    {
+      "code": "000408",
+      "date": "20200810",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +142.86% (0.22 -> 0.53)"
+    },
+    {
+      "code": "000408",
+      "date": "20200814",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +77.82% (0.26 -> 0.46)"
+    },
+    {
+      "code": "000408",
+      "date": "20200819",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -104.23% (0.31 -> -0.01)"
+    },
+    {
+      "code": "000573",
+      "date": "20220906",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +44.75% (2.95 -> 4.27)"
+    },
+    {
+      "code": "000670",
+      "date": "20220822",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +488.44% (2.25 -> 13.24)"
+    },
+    {
+      "code": "000792",
+      "date": "20210810",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +306.11% (8.84 -> 35.90)"
+    },
+    {
+      "code": "000933",
+      "date": "20200204",
+      "type": "invalid_price",
+      "detail": "O=-0.081 H=0.279 L=-0.081 C=0.169"
+    },
+    {
+      "code": "000933",
+      "date": "20200319",
+      "type": "invalid_price",
+      "detail": "O=0.019 H=0.099 L=-0.031 C=0.059"
+    },
+    {
+      "code": "000933",
+      "date": "20200323",
+      "type": "invalid_price",
+      "detail": "O=0.059 H=0.079 L=-0.011 C=0.009"
+    },
+    {
+      "code": "000933",
+      "date": "20200428",
+      "type": "invalid_price",
+      "detail": "O=0.009 H=0.019 L=-0.181 C=-0.091"
+    },
+    {
+      "code": "000933",
+      "date": "20200429",
+      "type": "invalid_price",
+      "detail": "O=-0.101 H=-0.031 L=-0.171 C=-0.071"
+    },
+    {
+      "code": "000933",
+      "date": "20200203",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -59.33% (0.81 -> 0.33)"
+    },
+    {
+      "code": "000933",
+      "date": "20200204",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -48.63% (0.33 -> 0.17)"
+    },
+    {
+      "code": "000933",
+      "date": "20200210",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +46.33% (0.26 -> 0.38)"
+    },
+    {
+      "code": "000933",
+      "date": "20200211",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +36.94% (0.38 -> 0.52)"
+    },
+    {
+      "code": "000933",
+      "date": "20200228",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -47.69% (0.63 -> 0.33)"
+    },
+    {
+      "code": "000937",
+      "date": "20200113",
+      "type": "invalid_price",
+      "detail": "O=-0.346 H=-0.3 L=-0.355 C=-0.309"
+    },
+    {
+      "code": "000937",
+      "date": "20200114",
+      "type": "invalid_price",
+      "detail": "O=-0.309 H=-0.273 L=-0.327 C=-0.309"
+    },
+    {
+      "code": "000937",
+      "date": "20200115",
+      "type": "invalid_price",
+      "detail": "O=-0.318 H=-0.309 L=-0.364 C=-0.355"
+    },
+    {
+      "code": "000937",
+      "date": "20200116",
+      "type": "invalid_price",
+      "detail": "O=-0.346 H=-0.327 L=-0.355 C=-0.355"
+    },
+    {
+      "code": "000937",
+      "date": "20200117",
+      "type": "invalid_price",
+      "detail": "O=-0.318 H=-0.318 L=-0.364 C=-0.355"
+    },
+    {
+      "code": "000937",
+      "date": "20200819",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +100.00% (0.08 -> 0.16)"
+    },
+    {
+      "code": "000937",
+      "date": "20200820",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -100.00% (0.16 -> 0.00)"
+    },
+    {
+      "code": "000937",
+      "date": "20200904",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -258.70% (0.05 -> -0.07)"
+    },
+    {
+      "code": "000937",
+      "date": "20200910",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -75.00% (0.04 -> 0.01)"
+    },
+    {
+      "code": "000937",
+      "date": "20200911",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -711.11% (0.01 -> -0.06)"
+    },
+    {
+      "code": "000983",
+      "date": "20200203",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -44.38% (0.97 -> 0.54)"
+    },
+    {
+      "code": "000983",
+      "date": "20200618",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +51.06% (0.42 -> 0.64)"
+    },
+    {
+      "code": "000983",
+      "date": "20200706",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +41.39% (0.89 -> 1.26)"
+    },
+    {
+      "code": "002270",
+      "date": "20200407",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +35.83% (1.23 -> 1.67)"
+    },
+    {
+      "code": "002432",
+      "date": "20200113",
+      "type": "invalid_price",
+      "detail": "O=0.034 H=0.064 L=-0.016 C=0.054"
+    },
+    {
+      "code": "002432",
+      "date": "20200114",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +944.44% (0.05 -> 0.56)"
+    },
+    {
+      "code": "002432",
+      "date": "20200116",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -47.79% (0.54 -> 0.28)"
+    },
+    {
+      "code": "002432",
+      "date": "20200120",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +36.50% (0.27 -> 0.37)"
+    },
+    {
+      "code": "002432",
+      "date": "20200121",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +53.48% (0.37 -> 0.57)"
+    },
+    {
+      "code": "002432",
+      "date": "20200203",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +97.60% (0.58 -> 1.15)"
+    },
+    {
+      "code": "002866",
+      "date": "20220906",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +46.58% (27.09 -> 39.72)"
+    },
+    {
+      "code": "515880",
+      "date": "20260203",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -65.70% (3.16 -> 1.08)"
+    },
+    {
+      "code": "515880",
+      "date": "20260706",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -52.06% (1.58 -> 0.76)"
+    },
+    {
+      "code": "600039",
+      "date": "20200102",
+      "type": "invalid_price",
+      "detail": "O=-0.252 H=-0.173 L=-0.28 C=-0.209"
+    },
+    {
+      "code": "600039",
+      "date": "20200103",
+      "type": "invalid_price",
+      "detail": "O=-0.216 H=-0.216 L=-0.252 C=-0.238"
+    },
+    {
+      "code": "600039",
+      "date": "20200106",
+      "type": "invalid_price",
+      "detail": "O=-0.259 H=-0.245 L=-0.323 C=-0.259"
+    },
+    {
+      "code": "600039",
+      "date": "20200107",
+      "type": "invalid_price",
+      "detail": "O=-0.266 H=-0.173 L=-0.28 C=-0.173"
+    },
+    {
+      "code": "600039",
+      "date": "20200108",
+      "type": "invalid_price",
+      "detail": "O=-0.138 H=-0.13 L=-0.216 C=-0.18"
+    },
+    {
+      "code": "600039",
+      "date": "20200303",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +185.48% (0.06 -> 0.18)"
+    },
+    {
+      "code": "600039",
+      "date": "20200306",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -71.20% (0.19 -> 0.06)"
+    },
+    {
+      "code": "600039",
+      "date": "20200309",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -181.82% (0.06 -> -0.04)"
+    },
+    {
+      "code": "600039",
+      "date": "20200311",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -1140.00% (0.01 -> -0.05)"
+    },
+    {
+      "code": "600039",
+      "date": "20200318",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -111.69% (0.08 -> -0.01)"
+    },
+    {
+      "code": "600066",
+      "date": "20220427",
+      "type": "invalid_price",
+      "detail": "O=0.18 H=0.43 L=-0.1 C=0.36"
+    },
+    {
+      "code": "600066",
+      "date": "20220414",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +53.57% (0.56 -> 0.86)"
+    },
+    {
+      "code": "600066",
+      "date": "20220425",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -35.94% (0.64 -> 0.41)"
+    },
+    {
+      "code": "600066",
+      "date": "20220429",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +141.67% (0.24 -> 0.58)"
+    },
+    {
+      "code": "600066",
+      "date": "20220506",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -45.90% (0.61 -> 0.33)"
+    },
+    {
+      "code": "600066",
+      "date": "20220511",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +39.13% (0.46 -> 0.64)"
+    },
+    {
+      "code": "600096",
+      "date": "20200203",
+      "type": "invalid_price",
+      "detail": "O=-0.325 H=-0.325 L=-0.325 C=-0.325"
+    },
+    {
+      "code": "600096",
+      "date": "20200204",
+      "type": "invalid_price",
+      "detail": "O=-0.725 H=-0.415 L=-0.725 C=-0.505"
+    },
+    {
+      "code": "600096",
+      "date": "20200205",
+      "type": "invalid_price",
+      "detail": "O=-0.485 H=-0.315 L=-0.495 C=-0.405"
+    },
+    {
+      "code": "600096",
+      "date": "20200206",
+      "type": "invalid_price",
+      "detail": "O=-0.385 H=-0.255 L=-0.425 C=-0.285"
+    },
+    {
+      "code": "600096",
+      "date": "20200207",
+      "type": "invalid_price",
+      "detail": "O=-0.305 H=-0.255 L=-0.375 C=-0.325"
+    },
+    {
+      "code": "600096",
+      "date": "20200123",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -51.85% (0.41 -> 0.20)"
+    },
+    {
+      "code": "600096",
+      "date": "20200203",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -266.67% (0.20 -> -0.33)"
+    },
+    {
+      "code": "600096",
+      "date": "20200213",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +680.00% (0.07 -> 0.58)"
+    },
+    {
+      "code": "600096",
+      "date": "20200214",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +71.79% (0.58 -> 1.00)"
+    },
+    {
+      "code": "600096",
+      "date": "20200302",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +72.73% (0.60 -> 1.04)"
+    },
+    {
+      "code": "600188",
+      "date": "20200113",
+      "type": "invalid_price",
+      "detail": "O=-1.303 H=-1.293 L=-1.421 C=-1.319"
+    },
+    {
+      "code": "600188",
+      "date": "20200114",
+      "type": "invalid_price",
+      "detail": "O=-1.324 H=-1.216 L=-1.334 C=-1.314"
+    },
+    {
+      "code": "600188",
+      "date": "20200115",
+      "type": "invalid_price",
+      "detail": "O=-1.309 H=-1.293 L=-1.411 C=-1.391"
+    },
+    {
+      "code": "600188",
+      "date": "20200116",
+      "type": "invalid_price",
+      "detail": "O=-1.375 H=-1.36 L=-1.478 C=-1.457"
+    },
+    {
+      "code": "600188",
+      "date": "20200117",
+      "type": "invalid_price",
+      "detail": "O=-1.437 H=-1.411 L=-1.498 C=-1.483"
+    },
+    {
+      "code": "600188",
+      "date": "20210305",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -268.99% (0.16 -> -0.27)"
+    },
+    {
+      "code": "600188",
+      "date": "20210316",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -80.87% (0.51 -> 0.10)"
+    },
+    {
+      "code": "600188",
+      "date": "20210317",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +57.73% (0.10 -> 0.15)"
+    },
+    {
+      "code": "600188",
+      "date": "20210319",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +69.17% (0.13 -> 0.23)"
+    },
+    {
+      "code": "600188",
+      "date": "20210323",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -70.42% (0.24 -> 0.07)"
+    },
+    {
+      "code": "600256",
+      "date": "20200204",
+      "type": "invalid_price",
+      "detail": "O=-0.059 H=0.071 L=-0.079 C=0.021"
+    },
+    {
+      "code": "600256",
+      "date": "20200313",
+      "type": "invalid_price",
+      "detail": "O=-0.029 H=0.021 L=-0.069 C=0.021"
+    },
+    {
+      "code": "600256",
+      "date": "20200316",
+      "type": "invalid_price",
+      "detail": "O=0.031 H=0.041 L=-0.069 C=-0.069"
+    },
+    {
+      "code": "600256",
+      "date": "20200317",
+      "type": "invalid_price",
+      "detail": "O=-0.069 H=-0.029 L=-0.119 C=-0.069"
+    },
+    {
+      "code": "600256",
+      "date": "20200318",
+      "type": "invalid_price",
+      "detail": "O=-0.059 H=-0.029 L=-0.109 C=-0.109"
+    },
+    {
+      "code": "600256",
+      "date": "20200203",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -66.53% (0.48 -> 0.16)"
+    },
+    {
+      "code": "600256",
+      "date": "20200204",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -86.96% (0.16 -> 0.02)"
+    },
+    {
+      "code": "600256",
+      "date": "20200205",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +95.24% (0.02 -> 0.04)"
+    },
+    {
+      "code": "600256",
+      "date": "20200206",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +73.17% (0.04 -> 0.07)"
+    },
+    {
+      "code": "600256",
+      "date": "20200210",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 +78.43% (0.05 -> 0.09)"
+    },
+    {
+      "code": "600295",
+      "date": "20200117",
+      "type": "invalid_price",
+      "detail": "O=0.012 H=0.058 L=-0.049 C=-0.024"
+    },
+    {
+      "code": "600295",
+      "date": "20200120",
+      "type": "invalid_price",
+      "detail": "O=-0.024 H=0.017 L=-0.054 C=0.017"
+    },
+    {
+      "code": "600295",
+      "date": "20200121",
+      "type": "invalid_price",
+      "detail": "O=0.007 H=0.007 L=-0.095 C=-0.08"
+    },
+    {
+      "code": "600295",
+      "date": "20200122",
+      "type": "invalid_price",
+      "detail": "O=-0.08 H=-0.064 L=-0.161 C=-0.08"
+    },
+    {
+      "code": "600295",
+      "date": "20200123",
+      "type": "invalid_price",
+      "detail": "O=-0.12 H=-0.11 L=-0.309 C=-0.263"
+    },
+    {
+      "code": "600295",
+      "date": "20200115",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -48.97% (0.14 -> 0.07)"
+    },
+    {
+      "code": "600295",
+      "date": "20200116",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -83.78% (0.07 -> 0.01)"
+    },
+    {
+      "code": "600295",
+      "date": "20200117",
+      "type": "extreme_jump",
+      "detail": "单日涨跌 -300.00% (0.01 -> -0.02)"
+    }
+  ]
+}

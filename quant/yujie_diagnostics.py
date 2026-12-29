@@ -77,7 +77,9 @@ def analyze_frames(
             continue
         sub = df.iloc[WARMUP:].copy()
         close = sub["close"].astype(float)
-        sub["fwd_ret"] = close.shift(-horizon) / close - 1.0
+        # 腾讯减法前复权对高分红股早年可能产生 <= 0 的价格，跳过防除零产生 inf/nan
+        fwd_raw = close.shift(-horizon) / close.where(close > 0) - 1.0
+        sub["fwd_ret"] = fwd_raw.replace([np.inf, -np.inf], np.nan)
         sub = sub.dropna(subset=["fwd_ret"])
         if len(sub) > 0:
             parts.append(sub)
