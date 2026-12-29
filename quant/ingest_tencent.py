@@ -195,6 +195,9 @@ def run_backfill(
                 # 保护：已有 qfq 缓存时拒绝被 none 覆盖
                 if old_adjust == "qfq" and adjust != "qfq":
                     return code6, -2, None
+                # 保护：腾讯减法前复权对高分红股可能产生 <=0 价格，跳过以免污染乘法前复权缓存
+                if any(min(r[2], r[3], r[4], r[5]) <= 0 for r in rows):
+                    return code6, -3, None
                 conn.execute("DELETE FROM daily WHERE code = ?", (code6,))
                 conn.executemany(
                     "INSERT OR REPLACE INTO daily(code,date,open,close,high,low,volume) VALUES(?,?,?,?,?,?,?)",
@@ -227,7 +230,7 @@ def run_backfill(
                         stats["aborted"] = True
                         stop_event.set()
                         print(f"ABORT: 连续失败 {stats['consec_fail']} 次，触发早停", flush=True)
-                elif n == -2:
+                elif n in (-2, -3):
                     stats["skipped_non_qfq"] += 1
                     stats["consec_fail"] = 0
                 elif n == 0:

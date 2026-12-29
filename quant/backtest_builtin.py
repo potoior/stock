@@ -369,6 +369,7 @@ def run_backtest(
     sample: int = 0,
     cost: float = DEFAULT_ROUND_TRIP_COST,
     dedup: bool = True,
+    use_state: bool = False,
 ) -> dict:
     """对内置策略批量回测,返回每策略的扣费前/扣费后表现 + 基准对比 + 分年拆解。
 
@@ -378,6 +379,7 @@ def run_backtest(
         sample: 随机抽样 N 只(0=全量)
         cost: 双边交易成本与滑点(默认 0.0020 = 0.20%)
         dedup: 是否按持有期对单股信号去重叠(默认 True)
+        use_state: 是否启用 daily_state 过滤（ST/停牌/涨跌停不可成交）
     """
     codes = _get_universe_codes()
     if limit:
@@ -386,9 +388,15 @@ def run_backtest(
         import random
         rng = random.Random(42)
         codes = rng.sample(codes, sample)
+    state_map = {}
+    if use_state:
+        from market_state import load_daily_state_map
+
+        state_map = load_daily_state_map(codes, db_path=CACHE_DB)
     print(
         f"== 内置策略回测 == 股票 {len(codes)} 只,策略 {len(SIGNAL_FNS)} 个,"
-        f"持有期 {HORIZONS} 天,成本 {cost*100:.2f}%,去重={'开' if dedup else '关'}"
+        f"持有期 {HORIZONS} 天,成本 {cost*100:.2f}%,去重={'开' if dedup else '关'},"
+        f"状态过滤={'开' if use_state else '关'}"
     )
     t0 = time.time()
 
@@ -403,6 +411,7 @@ def run_backtest(
 
     done = 0
     skipped_stocks = 0
+    filtered_non_tradable = 0
     signal_errors: dict[str, int] = {}
 
     def _process_one(c):
@@ -444,9 +453,18 @@ def run_backtest(
             sig_count[sid] += len(raw_indices)
             for h in HORIZONS:
                 idxs = dedup_signal_indices(raw_indices, h) if dedup else raw_indices
+                c_state = state_map.get(c) if use_state else None
                 for i in idxs:
                     j = i + h
                     if j < n and closes[i] > 0 and closes[j] > 0:
+                        if c_state is not None:
+                            from market_state import is_tradable
+
+                            buy_ok, _ = is_tradable(c_state.get(str(dates[i])), float(closes[i]), side="buy")
+                            sell_ok, _ = is_tradable(c_state.get(str(dates[j])), float(closes[j]), side="sell")
+                            if not (buy_ok and sell_ok):
+                                filtered_non_tradable += 1
+                                continue
                         ret = float(closes[j] / closes[i] - 1)
                         if np.isfinite(ret):
                             sig_rets[sid][h].append(ret)
@@ -471,7 +489,8 @@ def run_backtest(
 
     print(
         f"回测完成,耗时 {time.time()-t0:.0f}s"
-        f" (异常跳过股票 {skipped_stocks} 只, 信号异常 {sum(signal_errors.values())} 次)"
+        f" (异常跳过股票 {skipped_stocks} 只, 信号异常 {sum(signal_errors.values())} 次,"
+        f" 状态过滤 {filtered_non_tradable} 次)"
     )
     report = _aggregate(
         sig_rets,
@@ -1031,6 +1050,7 @@ def main():
     ap.add_argument("--cost", type=float, default=DEFAULT_ROUND_TRIP_COST,
                     help="双边交易成本与滑点比例(默认 0.0020 = 0.20%)")
     ap.add_argument("--no-dedup", action="store_true", help="关闭单股按持有期的信号去重叠")
+    ap.add_argument("--use-state", action="store_true", help="启用 daily_state 过滤（ST/停牌/涨跌停不可成交）")
     args = ap.parse_args()
 
     if args.cmd in ("backtest", "all"):
@@ -1040,6 +1060,7 @@ def main():
             sample=args.sample,
             cost=args.cost,
             dedup=not args.no_dedup,
+            use_state=args.use_state,
         )
         write_report(report)
         print_summary(report)

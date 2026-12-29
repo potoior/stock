@@ -50,6 +50,16 @@ def ensure_state_tables(db_path: Path | None = None) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_daily_state_date ON daily_state(date)"
         )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS adjust_factor (
+                code TEXT NOT NULL,
+                date TEXT NOT NULL,
+                fore_factor REAL,
+                back_factor REAL,
+                adjust_factor REAL,
+                PRIMARY KEY (code, date)
+            )
+        """)
         conn.commit()
     finally:
         conn.close()
@@ -135,3 +145,83 @@ def is_tradable(
             if float(price) <= float(state["limit_down"]) + price_tol:
                 return False, "跌停不可卖出"
     return True, ""
+
+
+def upsert_adjust_factors(rows: list[dict], db_path: Path | None = None) -> int:
+    """批量写入除权除息复权因子记录（乘法口径，支持未复权价 + 因子还原）。"""
+    if not rows:
+        return 0
+    ensure_state_tables(db_path)
+    db = Path(db_path) if db_path else CACHE_DB
+    conn = sqlite3.connect(str(db), timeout=10)
+    try:
+        payload = [
+            (
+                str(r["code"]).strip(),
+                str(r["date"]).replace("-", "").strip(),
+                r.get("fore_factor"),
+                r.get("back_factor"),
+                r.get("adjust_factor"),
+            )
+            for r in rows
+            if r.get("code") and r.get("date")
+        ]
+        conn.executemany(
+            """INSERT OR REPLACE INTO adjust_factor(
+                code, date, fore_factor, back_factor, adjust_factor
+            ) VALUES(?,?,?,?,?)""",
+            payload,
+        )
+        conn.commit()
+        return len(payload)
+    finally:
+        conn.close()
+
+
+def get_adjust_factors(code: str, db_path: Path | None = None) -> list[dict]:
+    """读取单只股票的复权因子列表（按日期升序）。"""
+    db = Path(db_path) if db_path else CACHE_DB
+    if not db.exists():
+        return []
+    ensure_state_tables(db)
+    conn = sqlite3.connect(str(db), timeout=5)
+    try:
+        rows = conn.execute(
+            """SELECT code, date, fore_factor, back_factor, adjust_factor
+               FROM adjust_factor WHERE code = ? ORDER BY date""",
+            (str(code).strip(),),
+        ).fetchall()
+    finally:
+        conn.close()
+    keys = ("code", "date", "fore_factor", "back_factor", "adjust_factor")
+    return [dict(zip(keys, r, strict=True)) for r in rows]
+
+
+def load_daily_state_map(codes: list[str] | None = None, db_path: Path | None = None) -> dict[str, dict[str, dict]]:
+    """批量加载 daily_state 为 {code: {date: state_dict}}，供回测快速过滤 ST/停牌/涨跌停。"""
+    db = Path(db_path) if db_path else CACHE_DB
+    if not db.exists():
+        return {}
+    ensure_state_tables(db)
+    conn = sqlite3.connect(str(db), timeout=10)
+    try:
+        if codes:
+            placeholders = ",".join("?" for _ in codes)
+            rows = conn.execute(
+                f"""SELECT code, date, amount, turnover, is_st, is_suspended, limit_up, limit_down
+                    FROM daily_state WHERE code IN ({placeholders})""",
+                codes,
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT code, date, amount, turnover, is_st, is_suspended, limit_up, limit_down
+                   FROM daily_state"""
+            ).fetchall()
+    finally:
+        conn.close()
+    out: dict[str, dict[str, dict]] = {}
+    keys = ("code", "date", "amount", "turnover", "is_st", "is_suspended", "limit_up", "limit_down")
+    for r in rows:
+        item = dict(zip(keys, r, strict=True))
+        out.setdefault(item["code"], {})[item["date"]] = item
+    return out
